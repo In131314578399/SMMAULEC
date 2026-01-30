@@ -1,0 +1,3255 @@
+
+
+//#include <HTTPUpdateServer.h>
+
+//**************************************************************************
+//**************************************************************************
+// SITE MONITOR RACK - VERSION FINAL AL 2025/May/12
+//Migración PLataforma Avint
+// Wifi con ip fija y dinamica
+//configuración de parametros en kaa 
+// PANTALLA 16_2  y 20x4  |
+// DEBUG BEACON/FAN listo 
+//configuraciond de temp/hum 
+//configuracion ventilador
+//25/May/12
+// Agregar configuracion para sensores rs485
+//revision de bug de conexion a Ethernet fallida, segun la problematica de gonac
+//no funciona data log porque necesita actualizarse a https
+//solo se guardadn dato en memoria, 
+// si usamos #include <WiFiClientSecure.h> se satura la memoria
+
+
+
+//**************************************************************************
+//**************************************************************************
+
+#include <WiFi.h>                                //Library for WiFi management
+#include <Wire.h>                                //Comunication I2C
+#include <PubSubClient.h>                        //Library for MQTT communication
+#include <LiquidCrystal_I2C.h>                   //Library for LCD display
+#include <WiFiManager.h>                         //Library for WiFi connection
+#include <Preferences.h>                         //Library for NVS Memoery
+#include <ArduinoJson.h>                         //Library for ARDUINO JSON
+#include "kaa.h"                                 //Library for IoT Cloud 
+#include <Ticker.h>                              //Library for led flashing
+#include "DHT.h"                                 //Library for humidity and temperature sensor
+#include <SparkFun_ADXL345.h>                    //Library for SparkFun ADXL345 accelerometer 
+#include <SPI.h>
+#include <Ethernet.h>
+#include <EthernetUdp.h>
+#include <time.h>
+#include <RTClib.h>
+#include <SD.h>
+//SUBIR
+
+#include <ModbusMaster.h>
+#include <SoftwareSerial.h>
+//Prueba de versión 
+ 
+#define RX2 16
+#define TX2 17
+
+SoftwareSerial mySerial(16,17);
+
+ModbusMaster Sensor_1;
+ModbusMaster Sensor_2;
+ModbusMaster Sensor_3;
+ModbusMaster Sensor_4;
+float sum_t2;
+float sum_t3;
+float sum_t4;
+float sum_t5;
+float sum_h2;
+float sum_h3;
+float sum_h4;
+float sum_h5;
+int ct2;
+int ct3;
+int ct4;
+int ct5;
+float ptemp2;
+float ptemp3;
+float ptemp4;
+float ptemp5;
+float phum2;
+float phum3;
+float phum4;
+float phum5;
+float temp2;
+float hum2;
+float temp3;
+float hum3;
+float temp4;
+float hum4;
+float temp5;
+float hum5;
+//
+LiquidCrystal_I2C  LCD (0X27,16,2);   //  LCD (0X27,20,4); //        //LCD display name and address
+bool b_LCD=true;     //false=16x2, true=20x4    Cambiar para cambiar de Dysplay
+ADXL345 adxl = ADXL345();                                     //ADXL345 accelerometer name
+Preferences preferences;                          //Preferences for NVS 
+Preferences Hardd;
+
+#define   DELAY_INTERUPTION 200                  //Delay interruptions door/smoke
+#define   DHTTYPE DHT22                          //Define hum/tem sensor model 
+#define ARDUINOJSON_ENABLE_ARDUINO_STRING 1      //Library for ARDUINO JSON   
+
+//**************************************
+//********** IoT Cloud CONFIG **********
+//**************************************
+#define KAA_SERVER      "mqtt.avint.kaatech.com"       //Server name MQTT
+//#define KAA_APP_VERSION "caag4a3l6n41rd2fghe0-v2" //"caut1p2dblao22r04v5g-v1"      //Version name MQTT
+//#define KAA_TOKEN       "t-bell-token-003"             //Token name MQTT
+#define KAA_PORT        1883                           //Port name MQTT
+#define KAA_HTTP "avint.kaatech.com"
+#define COMMAND_1 "ACCESS"                             //Command to open access kaa
+#define COMMAND_2 "FAN"                                //Command to activate/deactivate fan  kaa
+#define COMMAND_3 "BEACON"                             //Command to activate beacon kaa
+int NUMBER_AC;                                         //Open door  kaa
+int NUMBER_FN;                                         //Activate/deactivate fan  kaa
+int NUMBER_BC=0;                                       //Activate beacon  kaa 
+#define swver "2.0.0"
+//---- END IoT Cloud  CONFIG ----
+//++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+
+//**************************************
+
+
+//******* Global TASK definition *******
+//**************************************
+TaskHandle_t Tarea1_In;        //Task en nucleo 0
+int setup_ban;
+int ewifi;
+int B_reEther=0;                //Bandera se activa reconect Wifi 
+int Ban_MEN=1;                 //Bandera se esta enviando mensaje IoT
+int Ban_mm = 0;                //Bandera de enviar mensaje IoT
+int Ban_RGB=1;
+  //1 si interrupcion controla rgb
+  //2 si vandalismo controla rgb 
+  //3 si si reset controla rgb
+  //4 si comando_3 controla rgb
+  //5 si wf_reconect controla rgb
+  //0 si rgb es controlado solO
+                      
+  // 2 si vandalismo escribe en lcd
+  // 0 si lcd es solo 
+//---- END Global TASK definition ----
+//++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+
+//**************************************
+//******* Declaration dht sensor *******
+//**************************************
+#define   SENSORT 5                         //hum/tem sensor pin 
+DHT dht (SENSORT, DHTTYPE);                  //Sensor name hum/tem
+float hum=0;// dht.readHumidity();               // Humidity Value
+float temp = 0;//dht.readTemperature();          // Temperature Value
+float f = dht.readTemperature(true);         // Sensor dht  Value
+//---- END Declaration dht sensor ----
+//++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++ 
+
+//**************************************
+//******* Declaration led flashing *******
+//**************************************
+Ticker RGBVan;                               //Funcion para vandalismo
+Ticker RGBReset;                             //Funcion para Reset
+Ticker RGBbeacon;                            //Funcion para beacon
+Ticker setupWifi;                            //Funcion para setup WiFi
+//---- END Declaration led flashingr ----
+//++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++ 
+
+//**************************************
+//*** Global Variables definition ******
+//**************************************
+/*////////////SENSOR Tem-Hum variables para lectura////////////*/
+int count_prom_T;
+float suma_temp;
+int C_S_msg_T  = 0;
+int count_prom_H;
+float suma_hum;
+int C_S_msg_H  = 0;
+float Temperature_prom;
+float t_p_a;
+float Humidity_prom;
+float h_p_a;
+float suma_hum_ant;
+float suma_temp_ant;
+
+int count_f_H;
+int fail_sen_DHT_H;
+float Med_ant_H;
+int count_f_T;
+int fail_sen_DHT_T;
+float Med_ant_T;
+/**** FIN SENSOR Tem-Hum****/
+/*///////////////SENSORES////////////////*/
+#define Reset   15                           //Pin borrar datos y reinicio MCu    
+#define Sensorsmoke  39 //input2                      //Pin sensor de humo 
+bool    Humo = false;                        //Variable  humo    
+#define SENSORDoor  36  //input1                       //Pin sensor de puerta  
+bool    Puerta = false;                      //Variable Puerta
+#define SENSORWatr  34    //input3                    //Pin sensor de inundaciónacel
+bool    Watr = false;                        //Variable inundación 
+#define SenMov 35   //input4                       //Pin sensor Movimiento  
+int Mov_rgb=0;                               //Variable movimiento-rgb
+bool Movstatus=false;                        //Variable Movimiento 
+int conta_van=0;                             //Contador para señales de vandalismo
+#define pinSD 12
+#define pinEthe 13
+/**** FIN SENSOR ****/
+/*///////////////ACTUADORES////////////////*/
+#define ACCESS_A    33                       //Actuador de acceso Output 1
+#define FAN_A       25                       //Actuador de Ventilador Output 2
+#define Rojo        26                       //RGB rojo Output 3
+#define Verde       27                       //RGB verde Output 4
+#define Azul        14                       //RGB azul  Output 5
+/**** FIN ACTUADORES ****/
+/*/////////////DISPLAY LCD////////////////*/ 
+int eEther    = 0;                            //Controla caracter de Ether LCD
+int emqtt;                                   //Controla caracter de mqtt
+int C_S_msg  = 0;                            //Controla caracter de enviar mensaje
+int C_B_comm = 0;                            //Controla caracter de recibir mensaje
+/**** FIN DISPLAY LCD ****/
+/*///////////////LED RGB//////////////////*/ 
+bool estado= true;                           //Estado para parpadeos rgb  
+int stargb=0; //estado rgb actual
+int staant=0; //estado rgb anterior              
+int conuntactiv=0; 
+int Notantvan=0;          
+/**** FIN LED RGB ****/
+/*///////////////NVS//////////////////*/
+int networkBuf; // TYPE CONECTION
+int banDHCP;     // banDHCP=1 configuracion por dhcp
+                 // banDHCP=0 configruacion por IP fija 
+String ipBuf="";
+String dnsBuf="";
+String gatewayBuf="";
+String subnetBuf="";
+char  KAA_TOKEN_FBuf[60]=""; 
+char  KAA_APPVERSION_FBuf[60]="";  
+String ClientBuf="";
+String LocationBuf="";                       //Recuperar locacion de NVS
+String LatitudeBuf="";                       //Recuperar latitud de NVS
+String LongitudeBuf="";                      //Recuperar Longitude de NVS
+
+int TempMaxBuf;                              //Recuperar temperatura maxima de NVS
+int TempMinBuf;                              //Recuperar temperatura maxima de NVS
+int HumMaxBuf;                               //Recuperar humedad maxima de NVS
+int HumMinBuf;                               //Recuperar humedad maxima de NVS
+int TompStaBuf;                              //Recuperar timepo de poleo de NVS
+int CalibAcelBuf;                            //Recuperar sensibilidad de acelerometro NVS
+
+int fan_aut=1;
+
+String W_network="";
+String W_IPFI="";
+String W_ip ="";
+String W_dns ="";
+String W_gateway ="";
+String W_subnet ="";
+String W_KAA_APPVERSION_F ="";             //Recuperar locacion de wifimanger
+String W_KAA_TOKEN_F ="";
+String W_Client  = "";                     //Recuperar locacion de wifimanger
+String W_Location  = "";                   //Recuperar locacion de wifimanger
+String W_Latitude  = "";                   //Recuperar latitud de wifimanger
+String W_Longitude= "";                    //Recuperar Longitude de wifimanger
+//SUBIR
+String W_Senn= "";                    //Recuperar Longitude de wifimanger
+String W_Senmod1= "";                    //Recuperar Longitude de wifimanger
+String W_Senmod2= "";                    //Recuperar Longitude de wifimanger
+String W_TempMax="";                       //Recuperar temperatura maxima de wifimanger     
+String W_TempMin  = "";                      
+String W_HumMax= "";                       //Recuperar humedad maxima de wifimanger
+String W_HumMin  = "";
+String W_CalibAcel = "";                   //Recuperar sensibilidad de acelerometro de wifimanger
+String W_fan_aut="";
+String W_TompSta = "";                     //Recuperar tiempo de poleo de wifimanger
+//
+
+
+char A_Client [60] = "";                     //Recuperar locacion de wifimanger
+char A_Location [60]  = "";                   //Recuperar locacion de wifimanger
+String ip_ ="";
+String dns_="";
+String gateway_="";
+String subnet_="";
+char* KAA_TOKEN_F="t-bell-token-0010";
+char* KAA_APPVERSION_F="ghdgfyetghrygfyugfhd-v1";
+String ClientA="AVINT";
+String Location= "AVINT_IDF";                         //Locacion
+String Latitude="19.0266737448346";                          //Latitud  19.034534109206955, -98.23224178720623
+String Longitude= "-98.18716972142497";                        //Longitudepoleo
+int TempMax=25;                                 //Temperatura maxima
+int TempMin=24;                                 //Temperatura minima
+int HumMax=60;                                  //Humedad maxima
+int HumMin=55;                                  //Humedad minima
+int CalibAcel=25;                               //Sensibilidad de acelerometro
+int TompSta=5;                                 //Tiempo de
+//SUBIR 
+int Senn=0;                                 //Numero de sensores de temperatura a conectar 0= ninguno, 1 a 4  
+//Tienen preferencia la v2 sobre la dos todos los sensores v1 deben ser ordenados en las direcciones 1, 
+//es decir si hay 2-v1 y 1v2 el v1 sera la direccion 1 y el v2 seran uno y dos si son 2 y dos prioridad a los v2
+//
+String Serial_="";
+
+//IPAddress
+String IP_FIN;
+byte mac[6];
+
+/**** FIN NVS****/
+/*///////////////Json//////////////////*/
+int Doorsta=0;                                   //Estado de Puerta
+int Smokesta=0;                                  //Estado de Humo
+int Watrsta=0;                                   //Estado de inundacion 
+int Vansta=0;                                    //Estado de vandaismo
+int Movsta=0;                                    //Estado de movimiento 
+int OKsta=0;                                     //Estado de los sensores Ok
+int THsta=0;                                   //Estado de rando de temperatura
+                                    //Estado de rango de humedad
+
+/**** FIN Json****/
+/*///////////////Variables extras//////////////////*/
+int HUMOINT;                                     //Interrupción de humo                            
+int DOORINT;                                     //Interrupción de puerta
+int MOVINT;                                      //Interrupcion de movimiento
+int WATRINT;
+int OrderInterruption= 0;                        //Variable de orden de interupción 
+int not_print_lcd= 0;                            //Ecepción de print lcd wifi reconect
+int count_on=0;                                  //Contador de reinicio
+int dis_lcd=0;                                   //Bandera de display 1 a 2
+//dis_lcd==0 de 4 a 1
+//dis_lcd==1 de 1 a 2
+//dis_lcd==2 de 2 a 3 
+//dis_lcd==3 de 3 a 4
+int ac_no_int=0;   ///interupciones sin acelerometro
+int wifi_pa_sta=0;                               //Bandera rest 5 minutos
+int coutwifi_reconect=0;                          //contador bandera reconect}
+int acelnot=0; 
+// si es 1 rbg esta activado 
+//si es 2 beacon/acces/fan  esta activado
+// 
+/**** FIN Variables extras****/
+/*////////Variables de Tiempo//////////*/
+unsigned long T_1_S_Msg = 0;                  // Tiempo de enviar mensajes setup
+unsigned long T_1_S_MTH = 0;                  // Tiempo de enviar mensajes setup
+unsigned long T_1_S_2TH = 0;                  // Tiempo de enviar mensajes setup
+unsigned long T_1_Sensorssta = 0;             // Tiempo actualizar sensores setup
+unsigned long T_1_InterAcel = 0;              // Tiempo InterAcel setup
+unsigned long T_Duran_Interrump = 0;          // Tiempo interrupcion comparado con delay_interuption
+unsigned long T_1_Display_1 = 0;              // Tiempo para actualizar pantalla lcd 1
+unsigned long T_1_Display_2 = 0;              // Tiempo para actualizar pantalla lcd 2
+unsigned long T_1_Display_3 = 0;              // Tiempo para actualizar pantalla lcd 3
+unsigned long T_1_Display_4 = 0;              // Tiempo para actualizar pantalla lcd 4
+unsigned long T_1_Display_5 = 0;              // Tiempo para actualizar pantalla lcd 5
+unsigned long ActualVan;                      // Tiempo de evento actual de vandalismo
+unsigned long AnteriorVan;                    // Tiempo de evento anterior de vandalismo
+/**** FIN Variables de tiempo****/
+//---- END Global Variables definition ----
+//++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+
+//**************************************
+//***** Global Iconos definition *******
+//**************************************
+///////////BYTE CARACTER//////////////
+
+byte CUBI   [8]={B00000,B00000,B01110,B01110,B01110,B01110,B00000,B00000,};   //0
+byte WIFI1  [8]={B00000,B00000,B00000,B00000,B00000,B00000,B01000,B11000,};   //1
+byte WIFI2  [8]={B00000,B00000,B00000,B00000,B00100,B00100,B01100,B11100,};   //2
+byte WIFI3  [8]={B00000,B00000,B00010,B00010,B00110,B00110,B01110,B11110,};   //3
+byte WIFI4  [8]={B00001,B00001,B00011,B00011,B00111,B00111,B01111,B01111,};   //4 
+byte MQTT   [8]={B00001,B11100,B00010,B11001,B11100,B00110,B10011,B11011,};   //5
+byte Ether  [8]={B11111,B10001,B11111,B10001,B10001,B01110,B00100,B00100,};   //6
+byte gdo    [8]={B00110,B01001,B01001,B00110,B00000,B00000,B00000,B00000,};   //7
+
+
+//---- END Global Iconos definition ----
+//++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+
+//**************************************
+//************* GLOBALES ***************
+//**************************************
+WiFiClient espClient;                          //Wifi 
+EthernetClient clienth;                        //ethernet
+
+WiFiManager wm;                                //Wifi Manager
+PubSubClient* client;              //PubSub client
+Kaa* kaa;//  (&client, KAA_TOKEN, KAA_APP_VERSION);  //Kaa IoT
+//---- END GLOBALES  ----
+//++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+
+
+//**************************************
+//******** F U N C T I O N S ***********
+//**************************************
+void callback(char* topic, byte* payload, unsigned int length);
+void reconnect();
+void setup_wifi();
+void rgbcolor();
+void sendOutputsState ();
+void statusconections ();
+void Sensorssta ();
+void ISR ();
+void Finteruption ();
+void PromedioWatr ();
+
+/*///////////////Escritura de RGB//////////////////*/
+ void rgbcolor(int rojo,int verde,int azul)
+{  digitalWrite(Rojo,rojo);
+   digitalWrite(Verde,verde);
+   digitalWrite(Azul,azul); } 
+/**** FIN Escritura de RGB****/
+/*///////////////Parpadeo de vandalismo//////////////////*/
+void ejemploVan(){
+  if (estado==true)rgbcolor(1,1,0); 
+ else rgbcolor(0,0,0);
+ estado=!estado;
+}
+/**** FIN Parpadeo de vandalismo****/
+/*///////////////Parpadeo de reset//////////////////*/
+void ejemReset(){
+  if (estado==true)rgbcolor (0,1,0); 
+ else rgbcolor(0,0,0);
+ estado=!estado;
+ }
+/**** FIN Parpadeo de reset****/
+
+
+/*///////////////Tira 8Led//////////////////*/ 
+void Codigorgb (){  
+if (ewifi==1) {RGBVan.detach(); rgbcolor (0,0,0); acelnot=1; stargb=9;   staant=9;delay(5000); }       //Parpadea estado actual con apagado= WiFi reconect 
+if (Vansta==2)    {RGBVan.attach(.1,ejemploVan);   if (stargb==9){acelnot=1;delay(5000);}stargb=1;}                          //Amarillo parpadeante ==Vandalismo
+else if (digitalRead(Sensorsmoke))
+    {RGBVan.detach(); if(2!=stargb)acelnot=1; rgbcolor(1,0,0);   if(stargb==9){acelnot=1;delay(5000);}stargb=2;}             //Rojo =HUMO
+else if (digitalRead(SENSORWatr))
+    {RGBVan.detach(); if(3!=stargb)acelnot=1; rgbcolor(0,1,1);   if(stargb==9){acelnot=1;delay(5000);}stargb=3;}                //Cyan= INUNDACION
+else if (THsta==1) 
+    {RGBVan.detach(); if(4!=stargb)acelnot=1; rgbcolor(1,0,1);   if(stargb==9){acelnot=1;delay(5000);}stargb=4;}            //Magenta==TEMPERATURA ALTA 
+else if (!digitalRead(SENSORDoor))
+    {RGBVan.detach(); if(5!=stargb)acelnot=1; rgbcolor(1,1,1);   if(stargb==9){acelnot=1;delay(5000);}stargb=5;}    //Blanco Puerta abierta 
+else if (digitalRead(SenMov))
+    {RGBVan.detach(); if(6!=stargb)acelnot=1; rgbcolor(1,1,0);   if(stargb==9){acelnot=1;delay(5000);}stargb=6;}               //Amarillo= Movimiento
+else if (THsta==2)  
+    {RGBVan.detach(); if(7!=stargb)acelnot=1; rgbcolor(0,1,0);   if(stargb==9){acelnot=1;delay(5000);}stargb=7;}                 //Verde==HUMEDAD ALTA
+else{RGBVan.detach(); if(8!=stargb)acelnot=1; rgbcolor(0,0,1);   if(stargb==9){acelnot=1;delay(5000);}stargb=8;}//Azul=todo OK
+if(staant!=stargb) { Serial.println("Change RGB");
+acelnot=1; }
+staant=stargb;
+}
+/**** FIN Tira led****/
+
+//**************************************
+//****** IRAM_ATTR Interrupción ********
+//**************************************
+bool b_intt=false;
+
+void IRAM_ATTR isr()  {
+      if (DOORINT==0) { if (!digitalRead(SENSORDoor)){ b_intt=true;OrderInterruption = 1;    } }  //Interrupción por Puerta
+      if (HUMOINT==0) { if (digitalRead(Sensorsmoke)){b_intt=true; OrderInterruption = 2;  } } //Interrupción por Humo
+      if (MOVINT==0)  { if (digitalRead(SenMov)){ b_intt=true;OrderInterruption = 3;   }}      //Interrupción de movimiento
+      if (WATRINT==0) { if (digitalRead(SENSORWatr)){ b_intt=true;OrderInterruption = 4;   }}} //Interrupción de inundacion                                                                      //Interrupción por Movimiento
+//---- END IRAM_ATTR Interrupción  ----
+//++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+
+//**************************************
+//******Función de Interrupción ********
+//**************************************
+
+void  FUNTIOM () {     //
+if (b_intt){b_intt=false;//SUBIR
+     if (millis()-T_Duran_Interrump > DELAY_INTERUPTION){
+       Ban_RGB=1;    acelnot=1;  
+             if (OrderInterruption==1) { Sensorssta(); Codigorgb (); sendOutputsState (); sendStateTH();
+              OrderInterruption = 0;}                     
+        else if  (OrderInterruption==2){ Sensorssta(); Codigorgb (); sendOutputsState ();sendStateTH();   OrderInterruption = 0; } 
+        else if (OrderInterruption==3 ){ Sensorssta(); Codigorgb (); if (!client->connected()) {reconnect(); }   //Interrupción de Movimiento 
+             if (client->connected()) {sendOutputsState ();sendStateTH();
+             }
+              rgbcolor(1,1,0); delay(2000); Codigorgb ();   OrderInterruption = 0;   }
+              
+        else if (OrderInterruption==4) {Sensorssta(); Codigorgb ();sendOutputsState (); ;  OrderInterruption = 0; } //interupcion de inundacion
+
+        T_Duran_Interrump = millis();    if(Ban_RGB==1){Ban_RGB=0;}}  delay(10);   }  
+else { if(Ban_RGB==1){Ban_RGB=0;} }  }   
+//---- END IRAM_ATTR Interrupción  ----
+//++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+
+//**************************************
+//*********** DISPLAYSHOW_1*************
+//**************************************
+void displayshow_1 () {   //Imprimir en display PRINCIPAL LCD 16X2
+LCD.clear(); // LIMPIAR PANTALLA 
+LCD.setCursor (0,0); LCD.write ((byte)0); LCD.setCursor (1,0); LCD.write ((byte)0);
+LCD.setCursor (2,0); LCD.print   ("SITE MONITOR");   LCD.setCursor (14,0); LCD.write ((byte)0); LCD.setCursor (15,0); LCD.write ((byte)0);
+LCD.setCursor (0,1); LCD.print   ("    ZENTINEL    "); 
+  }
+
+void show_1(){  //imprimir pantalla en el display Tem/hum LCD 20X4
+LCD.clear(); // LIMPIAR PANTALLA                                           
+LCD.setCursor (0,0); LCD.write ((byte)0); LCD.setCursor (1,0); LCD.print   ("SITE MONITOR");   LCD.setCursor (13,0); LCD.write ((byte)0);
+if (ewifi== 1)    {LCD.setCursor(17,0);     LCD.print("_");    }  else if(ewifi==2) {LCD.setCursor(17,0);  LCD.write((byte)1);}
+else if(ewifi==3) {LCD.setCursor(17,0);     LCD.write((byte)2);}  else if(ewifi==4) {LCD.setCursor(17,0);  LCD.write((byte)3);}
+else if(ewifi==5) {LCD.setCursor(17,0);     LCD.write((byte)4);} 
+else if(ewifi==6) {LCD.setCursor(17,0);     LCD.write((byte)6);}//else {LCD.setCursor(18,0);  LCD.print("-");}
+if (emqtt == 1)   {LCD.setCursor(19,0);     LCD.write((byte)5);}  else {LCD.setCursor(19,0);  LCD.print("-");}
+LCD.setCursor (0,2);  LCD.print ("Temp = ");
+LCD.setCursor (13,2); LCD.write ((byte)7); LCD.setCursor (14,2); LCD.print ("C"); 
+LCD.setCursor (9,2);  LCD.print (temp,0);
+LCD.setCursor (0,3);  LCD.print ("Hum  = ");
+LCD.setCursor (12,3); LCD.print (" %");  
+LCD.setCursor (9,3);  LCD.print (hum,0);       
+  }
+ 
+//---- END DISPLAYSHOW_1  ----
+//++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+
+//**************************************
+//*********** DISPLAYSHOW_2*************
+//**************************************
+void displayshow_2 () {   //Imprimir en display lCD TEMPERATURA Y HUMEDAD LCD 16X2
+
+LCD.clear(); // LIMPIAR PANTALLA                                           
+LCD.setCursor (0,0);  LCD.print ("Temp = ");
+LCD.setCursor (7,0);  LCD.print (temp,0);
+LCD.setCursor (9,0); LCD.write ((byte)7); LCD.setCursor (10,0); LCD.print ("C"); 
+LCD.setCursor (0,1);  LCD.print ("Hum  = ");
+LCD.setCursor (7,1);  LCD.print (hum,0);  
+LCD.setCursor (9,1); LCD.print (" %");  
+if (ewifi== 1)    {LCD.setCursor(15,0);     LCD.print("_");}  else if(ewifi==2) {LCD.setCursor(15,0);  LCD.write((byte)1);}
+else if(ewifi==3) {LCD.setCursor(15,0);     LCD.write((byte)2);}  else if(ewifi==4) {LCD.setCursor(15,0);  LCD.write((byte)3);}
+else if(ewifi==5) {LCD.setCursor(15,0);     LCD.write((byte)4);} 
+else if(ewifi==6) {LCD.setCursor(15,0);     LCD.write((byte)6);} // else {LCD.setCursor(18,0);  LCD.print("-");}
+if (emqtt == 1) {     LCD.setCursor(15,1);       LCD.write((byte)5);}  else {LCD.setCursor(15,1);  LCD.print("-");}
+    }
+
+void show_2(){ //Imprimir en display  HUMO, INUNDACION, PUERTA, MOVIMIENTO, ACCESO, VENTILADOR LCD20X4
+LCD.clear(); // LIMPIAR PANTALLA
+LCD.setCursor (0,0); LCD.write ((byte)0); LCD.setCursor (1,0); LCD.print   ("SITE MONITOR");   LCD.setCursor (13,0); LCD.write ((byte)0);
+if (ewifi== 1)    {LCD.setCursor(17,0);     LCD.print("_");    }  else if(ewifi==2) {LCD.setCursor(17,0);  LCD.write((byte)1);}
+else if(ewifi==3) {LCD.setCursor(17,0);     LCD.write((byte)2);}  else if(ewifi==4) {LCD.setCursor(17,0);  LCD.write((byte)3);}
+else if(ewifi==5) {LCD.setCursor(17,0);     LCD.write((byte)4);} 
+else if(ewifi==6) {LCD.setCursor(17,0);     LCD.write((byte)6);}//else {LCD.setCursor(18,0);  LCD.print("-");}
+if (emqtt == 1)   {LCD.setCursor(19,0);     LCD.write((byte)5);}  else {LCD.setCursor(19,0);  LCD.print("-");}
+ LCD.setCursor (0,1);  LCD.print ("Smoke -");
+if (Smokesta== 1)    {LCD.setCursor(7,1);   LCD.print("YES");}   else {LCD.setCursor (7,1);  LCD.print ("NO");}
+LCD.setCursor (0,2); LCD.print ("Watr  -");
+if ( Watrsta==1) {LCD.setCursor(7,2);  LCD.print("YES");}   else {LCD.setCursor (7,2); LCD.print("NO");} 
+LCD.setCursor (0,3);  LCD.print ("Door  -");
+if (Doorsta==1)  {LCD.setCursor(7,3);   LCD.print("OP");}    else {LCD.setCursor (7,3);  LCD.print ("CL");}
+LCD.setCursor (11,1); LCD.print ("Mov-");
+if ( Movsta==1 )    {LCD.setCursor(17,1);  LCD.print("YES");}    else {LCD.setCursor (17,1); LCD.print ("NO"); }
+LCD.setCursor (11,2); LCD.print ("Out_1");
+if ( NUMBER_AC ==1 )    {LCD.setCursor(17,2);  LCD.print("ON");}    else {LCD.setCursor (17,2); LCD.print ("OFF"); }
+LCD.setCursor (11,3); LCD.print ("Out_2");
+if ( NUMBER_FN ==1)    {LCD.setCursor(17,3);  LCD.print("ON");}    else {LCD.setCursor (17,3); LCD.print ("OFF"); }  
+  }
+
+ 
+//---- END DISPLAYSHOW_2  ----
+//++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+
+//**************************************
+//*********** DISPLAYSHOW_3*************
+//**************************************
+void displayshow_3 () { //Imprimir en display lCD HUMO, PUERTA,  16X2
+
+LCD.clear(); // LIMPIAR PANTALLA(" IF YOU WANT TO ");
+LCD.setCursor (0,0);  LCD.print ("Smoke - ");
+if (Smokesta== 1)    {LCD.setCursor(8,0);   LCD.print("YES");}   else {LCD.setCursor (8,0);  LCD.print ("NO");}
+LCD.setCursor (0,1); LCD.print ("Door  - ");
+if ( Puerta==1 )    {LCD.setCursor(8,1);    LCD.print("OP");}     else {LCD.setCursor (8,1); LCD.print ("CL"); }
+if (ewifi== 1)    {LCD.setCursor(15,0);     LCD.print("_");}      else if(ewifi==2) {LCD.setCursor(15,0);  LCD.write((byte)1);}
+else if(ewifi==3) {LCD.setCursor(15,0);     LCD.write((byte)2);}  else if(ewifi==4) {LCD.setCursor(15,0);  LCD.write((byte)3);}
+else if(ewifi==5) {LCD.setCursor(15,0);     LCD.write((byte)4);} 
+else if(ewifi==6) {LCD.setCursor(15,0);     LCD.write((byte)6);} // else {LCD.setCursor(18,0);  LCD.print("-");}
+if (emqtt == 1) {     LCD.setCursor(15,1);       LCD.write((byte)5);}  else {LCD.setCursor(15,1);  LCD.print("-");}
+  }
+//---- END DISPLAYSHOW_3  ----
+//++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+
+//**************************************
+//*********** DISPLAYSHOW_4*************
+//**************************************
+void displayshow_4 () { //Imprimir en display lCD INUNDACION,  MOVIMIENTO, 16X2
+
+LCD.clear(); // LIMPIAR PANTALLA(" IF YOU WANT TO ");
+LCD.setCursor (0,0); LCD.print ("Mov   - ");
+if ( Movsta==1 )    {LCD.setCursor(8,0);  LCD.print("YES");}    else {LCD.setCursor (8,0); LCD.print ("NO"); }
+LCD.setCursor (0,1); LCD.print ("Water - ");
+if ( Watrsta==1) {LCD.setCursor(8,1);  LCD.print("YES");}   else {LCD.setCursor (8,1); LCD.print("NO");} 
+if (ewifi== 1)    {LCD.setCursor(15,0);     LCD.print("_");}  else if(ewifi==2) {LCD.setCursor(15,0);  LCD.write((byte)1);}
+else if(ewifi==3) {LCD.setCursor(15,0);     LCD.write((byte)2);}  else if(ewifi==4) {LCD.setCursor(15,0);  LCD.write((byte)3);}
+else if(ewifi==5) {LCD.setCursor(15,0);     LCD.write((byte)4);} 
+else if(ewifi==6) {LCD.setCursor(15,0);     LCD.write((byte)6);} // else {LCD.setCursor(18,0);  LCD.print("-");}
+if (emqtt == 1) {     LCD.setCursor(15,1);       LCD.write((byte)5);}  else {LCD.setCursor(15,1);  LCD.print("-");}
+ }
+//---- END DISPLAYSHOW_4  ----
+//++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+
+//**************************************
+//*********** DISPLAYSHOW_5*************
+//**************************************
+void displayshow_5 () { //Imprimir en display lCD ACCESO, VENTILADOR, 16X2 
+
+LCD.clear(); // LIMPIAR PANTALLA
+LCD.setCursor (0,0); LCD.print ("Out_1: ");
+if ( NUMBER_AC ==1 )    {LCD.setCursor(7,0);  LCD.print("ON");}    else {LCD.setCursor (7,0); LCD.print ("OFF"); }
+LCD.setCursor (0,1); LCD.print ("Out_2:");
+if ( NUMBER_FN==1)    {LCD.setCursor(7,1);  LCD.print("ON");}     else {LCD.setCursor (7,1); LCD.print ("OFF"); }    
+if (ewifi== 1)    {LCD.setCursor(15,0);     LCD.print("_");}      else if(ewifi==2) {LCD.setCursor(15,0);  LCD.write((byte)1);}
+else if(ewifi==3) {LCD.setCursor(15,0);     LCD.write((byte)2);}  else if(ewifi==4) {LCD.setCursor(15,0);  LCD.write((byte)3);}
+else if(ewifi==5) {LCD.setCursor(15,0);     LCD.write((byte)4);} 
+else if(ewifi==6) {LCD.setCursor(15,0);     LCD.write((byte)6);} 
+if (emqtt == 1)   {LCD.setCursor(15,1);     LCD.write((byte)5);}  else {LCD.setCursor(15,1);  LCD.print("-");}
+}
+
+//---- END DISPLAYSHOW_5  ----
+//++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+
+//**************************************
+//***********ACTUALIZAR RTC*************
+//**************************************
+//Ethernet
+const char Serverntp[] = "time.nist.gov";      // Servior ntp
+
+const int ntp_pzz = 48;                        //48 Bytes donde se almacena la marca de tiempo 
+
+byte packetBuffer[ntp_pzz];                    //alamacena paquetes entrantes
+
+// A UDP instance to let us send and receive packets over UDP
+EthernetUDP Udp;
+int PortUDP = 123;  
+RTC_DS3231 rtc;
+void sendNTPpacket(const char * address) {
+  // set all bytes in the buffer to 0
+  memset(packetBuffer, 0, ntp_pzz);
+  // Initialize values needed to form NTP request
+  // (see URL above for details on the packets)
+  packetBuffer[0] = 0b11100011;   // LI, Version, Mode
+  packetBuffer[1] = 0;     // Stratum, or type of clock
+  packetBuffer[2] = 6;     // Polling Interval
+  packetBuffer[3] = 0xEC;  // Peer Clock Precision
+  // 8 bytes of zero for Root Delay & Root Dispersion
+  packetBuffer[12]  = 49;
+  packetBuffer[13]  = 0x4E;
+  packetBuffer[14]  = 49;
+  packetBuffer[15]  = 52;
+
+  // all NTP fields have been given values, now
+  // you can send a packet requesting a timestamp:
+  Udp.beginPacket(address, 123); // NTP requests are to port 123
+  Udp.write(packetBuffer, ntp_pzz);
+  Udp.endPacket();
+}
+void RTCIniteth(){
+  Udp.begin(PortUDP);
+   sendNTPpacket(Serverntp); // send an NTP packet to a time server
+
+  // wait to see if a reply is available
+  delay(1000);
+  if (Udp.parsePacket()) {
+    // We've received a packet, read the data from it
+    Udp.read(packetBuffer, ntp_pzz); // read the packet into the buffer
+
+    // the timestamp starts at byte 40 of the received packet and is four bytes,
+    // or two words, long. First, extract the two words:
+
+    unsigned long highWord = word(packetBuffer[40], packetBuffer[41]);
+    unsigned long lowWord = word(packetBuffer[42], packetBuffer[43]);
+    // combine the four bytes (two words) into a long integer
+    // this is NTP time (seconds since Jan 1 1900):
+    
+    unsigned long secsSince1900 = highWord << 16 | lowWord;
+   
+    Serial.print("Seconds since Jan 1 1900 = ");
+    Serial.println(secsSince1900);
+                          //  time_t unix_s;
+                            
+    // now convert NTP time into everyday time:
+    Serial.print("Unix time = ");
+    // Unix time starts on Jan 1 1970. In seconds, that's 2208988800:
+    const unsigned long seventyYears = 2208988800UL;
+    // subtract seventy years:
+    time_t  epoch = secsSince1900 - seventyYears;
+    // print Unix time:
+    {
+        struct tm tm;
+        char char_buf[1024];
+
+        // use _r llamadas de biblioteca reiniciables
+        localtime_r(&epoch, &tm);
+        time_t t = mktime(&tm);
+
+        // use _r restartable libary call's
+        //printf("Setting time: %s", asctime_r(&tm, char_buf));
+        //struct timeval now = { .tv_sec = t };
+        struct timeval now = { .tv_sec = epoch };
+
+        if ( tm.tm_year >= (2022 - 1900)) {
+          // La hora devuelta parece válida, establezcamos la hora
+          settimeofday(&now, NULL);  
+          //Serial.printf("Time set to %s\n", str_buf);  // function to demo time
+          setenv("TZ", "CST6", 1);
+          tzset();
+          Serial.println("Time synchronized");
+         // NTPok = true; // variable establecida en verdadera cuando el reloj se establece correctamente
+Serial.println(epoch);
+     Serial.println("dfvjsdgcfbdsyuxfvbadvfidsvcjsdvcyuah");
+     time_t unix_s; 
+  struct tm timeinfo;
+  if (!getLocalTime(&timeinfo)) {
+    Serial.println("Couldn't sync with NTP Server");
+  return;}
+  time(&unix_s);
+   DateTime tmconst(unix_s);
+  rtc.adjust(tmconst);
+  tmconst = rtc.now();
+  Serial.print("RTC Time sync: ");
+  Serial.println(tmconst.timestamp());
+  Serial.print("Unix time (s): ");
+  Serial.println(tmconst.unixtime());
+    Serial.println("buihgbfysdhhsidufbbgbdisnugdugfnjusjjjusbuydbu");
+
+
+
+         
+        } else {
+          
+          Serial.println("Failed, invalid year");
+        }
+      }   
+                       
+  } 
+  Ethernet.maintain();
+}
+
+
+//wifi
+void RTCInit() {
+  if (networkBuf==1){ //wifi
+  Serial.println("Syncing with NTP Server");
+  configTime(0, 0,"pool.ntp.org");
+  Serial.println();
+  time_t unix_s;
+  struct tm timeinfo;
+  if (!getLocalTime(&timeinfo)) {
+    Serial.println("Couldn't sync with NTP Server");
+  return;}
+  time(&unix_s);
+  DateTime tmconst(unix_s);
+  rtc.adjust(tmconst);
+  tmconst = rtc.now();
+  Serial.print("RTC Time sync: ");
+  Serial.println(tmconst.timestamp());
+  Serial.print("Unix time (s): ");
+  Serial.println(tmconst.unixtime());}
+  else{
+RTCIniteth();
+  }  
+}
+
+//---- END ACTUALIZAR RTC ----
+//++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+
+//**************************************
+//********* MERORIA MICRO SD ***********
+//**************************************
+
+
+void setup_sd(){
+  if(setup_ban==1)  //Si estamos en reinicio de configuracion
+{    //Revisamos si esta montada una micro SD
+    Serial.println("Reading SD Card "); 
+   if(b_LCD){LCD.clear();
+   LCD.setCursor(0,1);    LCD.print("Reading SD Card");   }
+   else{LCD.clear();
+   LCD.setCursor(0,0);    LCD.print("Reading SD Card");   } // Si se logro detectar una sd continuamos leyendo 
+       if(!SD.begin(pinSD)){
+        Serial.println("Card Mount Failed"); 
+      if(b_LCD){
+         LCD.setCursor(0,2);      LCD.print("Card Mount Failed");   
+      }
+       else {
+         LCD.setCursor(0,1);      LCD.print("Card Mount Failed");
+       }
+      
+          return;    }  // Si no hay una sd montada se sale de este proceso
+        delay(2000);
+    uint8_t cardType = SD.cardType();
+    if(cardType == CARD_NONE){   
+      
+        Serial.println("No SD card attached");
+        return; }
+    Serial.print("SD Card Type: ");   //Mostrar información de sd
+    if(cardType == CARD_MMC){
+        Serial.println("MMC"); }
+    else if(cardType == CARD_SD){
+        Serial.println("SDSC");    } 
+    else if(cardType == CARD_SDHC){
+        Serial.println("SDHC");}
+    else { Serial.println("UNKNOWN"); } 
+    uint64_t cardSize = SD.cardSize() / (1024 * 1024);
+    if(b_LCD){  
+         LCD.clear();
+         LCD.setCursor(0,1);    LCD.print("SD card size: ");
+         LCD.setCursor(0,2);    LCD.print(cardSize); 
+      }
+       else {
+        LCD.clear();
+       LCD.setCursor(0,0);    LCD.print("SD card size:");
+      LCD.setCursor(0,1);    LCD.print(cardSize);
+       }
+    
+    Serial.printf("SD Card Size: %lluMB\n", cardSize); delay(3000);
+       if(b_LCD){ LCD.clear();
+        LCD.setCursor(0,1);    LCD.print("Total space: ");
+        LCD.setCursor(0,2);    LCD.print(SD.totalBytes() / (1024 * 1024));
+                                
+       }
+                               
+        else{                       LCD.clear();
+        LCD.setCursor(0,0);    LCD.print("Total space: ");
+        LCD.setCursor(0,1);    LCD.print(SD.totalBytes() / (1024 * 1024));}
+        
+    Serial.printf("Total space: %lluMB\n", SD.totalBytes() / (1024 * 1024));
+    delay(3000); 
+    if(b_LCD){
+    LCD.clear();
+       LCD.setCursor(0,1);    LCD.print("Used space: ");
+       LCD.setCursor(0,2);    LCD.print(SD.usedBytes() / (1024 * 1024));   }
+    else{
+    LCD.clear();
+       LCD.setCursor(0,0);    LCD.print("Used space: ");
+       LCD.setCursor(0,1);    LCD.print(SD.usedBytes() / (1024 * 1024));}
+       
+    Serial.printf("Used space: %lluMB\n", SD.usedBytes() / (1024 * 1024));
+  delay(3000);
+  
+     
+    Serial.println("Looking for unsent files");
+    
+  
+}
+
+
+else if(setup_ban==2){// Si estamos en configuracion rapida 
+Serial.println("Reading SD Card ");   
+       if(!SD.begin(pinSD)){
+        Serial.println("Card Mount Failed"); 
+      
+          return;    }
+        
+    uint8_t cardType = SD.cardType();
+    if(cardType == CARD_NONE){   
+      //  LCD.setCursor(0,1);      LCD.print("No SD card attached");
+        Serial.println("No SD card attached");
+        return; }
+    Serial.print("SD Card Type: ");
+    if(cardType == CARD_MMC){
+        Serial.println("MMC"); }
+    else if(cardType == CARD_SD){
+        Serial.println("SDSC");    } 
+    else if(cardType == CARD_SDHC){
+        Serial.println("SDHC");}
+    else { Serial.println("UNKNOWN"); } 
+    uint64_t cardSize = SD.cardSize() / (1024 * 1024);
+   
+    Serial.printf("SD Card Size: %lluMB\n", cardSize); 
+                              
+    Serial.printf("Total space: %lluMB\n", SD.totalBytes() / (1024 * 1024));
+    
+    Serial.printf("Used space: %lluMB\n", SD.usedBytes() / (1024 * 1024));
+    Serial.println("Looking for unsent files");
+ }
+
+
+
+
+
+    }
+    
+    
+    
+int co_pol=0;
+String ms_da_lis="";
+
+
+void ms_datalog(){
+ ms_da_lis="";
+Ban_MEN=0;   C_S_msg=1; C_S_msg_T=1; C_S_msg_H=1;
+DateTime ts = rtc.now();
+  int DoorJson;                    //Puerta
+  int SmokeJson;                   //Humo
+  int WatrJson;                   //Inundación
+  int TempJson;                  //Temperatura
+  int HumJson;                   //Humedad
+  int MovJson;                     //Movimiento
+  
+  
+ 
+  if (fail_sen_DHT_H==1) {count_f_H++;fail_sen_DHT_H=0;}else {count_f_H=0;   }  
+  if(count_f_H==5){count_f_H=0;  HumJson = 0; } else {HumJson = hum;}
+  if (fail_sen_DHT_T==1) {count_f_T++;  fail_sen_DHT_T=0;}else {count_f_T=0;   }  
+  if(count_f_T==5){count_f_T=0; TempJson= 0; } else {TempJson = temp;}
+
+  if (OrderInterruption == 1){DoorJson=1;}    else {DoorJson=Doorsta;}
+  if (OrderInterruption == 2){SmokeJson=1;}   else {SmokeJson=Smokesta;}
+  if (OrderInterruption == 3){ MovJson=1;}   else {MovJson = Movsta;}
+  if (OrderInterruption == 4){ WatrJson=1;}   else {WatrJson = Watrsta;}
+    StaticJsonDocument<1024> Mensajefinal;
+  
+Mensajefinal["T"]        = TempJson;   
+Mensajefinal["H"]        = HumJson;
+Mensajefinal["D"]        = DoorJson; 
+Mensajefinal["S"]        = SmokeJson; 
+Mensajefinal["W"]        = WatrJson;  
+Mensajefinal["M"]        = MovJson;
+Mensajefinal["A"]        = NUMBER_AC;    
+Mensajefinal["F"]        = NUMBER_FN; 
+Mensajefinal["K"]        = OKsta;
+Mensajefinal["V"]        = Vansta;
+Mensajefinal["sT"]      = THsta;
+if (Senn!=0){
+  if(Senn>=1&&ct2!=0 ){
+  ptemp2=sum_t2/ct2 ;sum_t2=0;
+  phum2=sum_h2/ct2 ; sum_h2=0;ct2=0;
+Mensajefinal["T2"]        = ptemp2;   
+Mensajefinal["H2"]        = phum2; }
+if(Senn>=2&&ct3!=0){
+   ptemp3=sum_t3/ct3 ;sum_t3=0;
+   phum3=sum_h3/ct3 ; sum_h3=0;ct3=0;
+Mensajefinal["T3"]        = ptemp3;   
+Mensajefinal["H3"]        = phum3; }
+if(Senn>=3&&ct4!=0){
+   ptemp4=sum_t4/ct4 ;sum_t4=0;
+   phum4=sum_h4/ct4 ; sum_h4=0;ct4=0;
+Mensajefinal["T4"]        = ptemp4;   
+Mensajefinal["H4"]        = phum4; }
+if(Senn>=4&&ct5!=0){
+   ptemp5=sum_t5/ct5 ;sum_t5=0;
+   phum5=sum_h5/ct5 ; sum_h5=0;ct5=0;
+Mensajefinal["T5"]        = ptemp5;   
+Mensajefinal["H5"]        = phum5;} 
+}
+Mensajefinal["ts"]      = ts.unixtime();
+serializeJson(Mensajefinal, ms_da_lis);  Ban_MEN=1;
+co_pol++;
+  }
+
+void writeFile(fs::FS &fs,  char * path){
+ if (!SD.begin(pinSD)) {
+    Serial.println("Card Mount Failed");
+    return;
+  } else {
+  if (!fs.exists(path)){  Serial.printf("Writing file: %s\n", path);
+      File file = fs.open(path, FILE_WRITE);
+    if(!file){
+        Serial.println("Failed to open file for writing");
+        return;
+    }  
+     if (file.println("[")) {
+        Serial.println("File initiated");
+      } else {
+        Serial.println("Write failed");
+      }
+    file.close();
+} 
+  }
+  
+   
+}
+
+void appendFile_NOT (fs::FS &fs, const char * path, String mensa){ //agregar archivo a sd 
+  if (!SD.begin(pinSD)) {
+    Serial.println("Card Mount Failed");
+    return;
+  } else {Serial.printf("Appending to file: %s\n", path);
+    File file = fs.open(path, FILE_APPEND);
+    if(!file){
+        Serial.println("Failed to open file for appending");
+        return; 
+    }
+    if (file.print(mensa)) {
+      file.println(",");
+      Serial.println("File written");
+    } else {
+      Serial.println("Write failed");
+    }
+ file.close();
+  } 
+}
+bool p_envo=false;
+String envo="";
+unsigned int size_dat;
+void readFile(fs::FS &fs, const char * path){
+   if (!SD.begin(pinSD)) {
+    Serial.println("Card Mount Failed");
+    return;
+  } else {
+    if (!SD.exists(path)) {
+      Serial.println("Log file not found on SD");
+      return;
+    }
+    File file = SD.open(path, FILE_WRITE);
+    if (!file) {
+      Serial.println("Failed to open file for closing");
+      return;
+    } if (file.seek(file.size() - 3)) {
+      file.print("\n]");
+      Serial.println("Log closed");
+      
+    } else {
+      Serial.println("Write failed");
+    }
+    file.close();
+    file = SD.open(path, FILE_READ);
+    if (!file) {
+      Serial.println("Failed to open file for sending");
+      return;
+    }
+       Serial.print("Read from file: ");
+       size_dat=file.size();
+      char dataLine;
+     String  prind;
+    while (file.available()){
+      
+      dataLine = file.read(); 
+        prind+= dataLine;
+              // Se muestra el contenido en el puerto serial
+    }
+    
+    file.close();
+    
+    envo=prind; p_envo=true;
+   
+   /*Serial.printf("Deleting file: %s\n", path);
+    if(fs.remove(path)){
+        Serial.println("File deleted");
+    } else {
+        Serial.println("Delete failed");
+    }*/
+
+    
+  }
+  
+}
+
+/*
+void sd_envoiye(){
+  if(p_envo){
+    String buf=String("/kpc/kp1/") + String(KAA_APPVERSION_F) + "/dcx/" + String(KAA_TOKEN_F) + "/json";
+    if(networkBuf==1){
+       if (espClients.connect(KAA_HTTP,443)) {
+    Serial.println("Enviando JSON a Avint IoT...");
+String ma;
+ma=   "POST " + buf + " HTTP/1.1\r\n" + 
+"Host: " + KAA_HTTP + "\r\n" "User-Agent: AVINT_SITE_MONITOR_WE02\r\n" + 
+"Content-Type: application/json\r\n" + "Connection: close\r\n" + 
+"Content-Length: " + envo.length() + "\r\n\r\n" + envo;
+
+   espClients.println(ma); 
+  
+  
+  //Serial.println("{\"T\":1,\"H\":2,\"D\":3,\"S\":4,\"W\":5,\"M\":6,\"A\":7,\"F\":8,\"K\":9,\"V\":10,\"sT\":11,\"ts\":1748894320}");
+    Serial.println("Esperando respuesta...");
+
+    // Lee la respuesta
+    String response = "";
+    unsigned long startTime = millis();
+    while (millis() - startTime < 5000) {  // Timeout de 5 segundos
+      if ( espClients.available()) {
+        char c =  espClients.read();
+        response += c;
+      }
+    }
+    // Analiza la respuesta
+    Serial.println("Respuesta del servidor:");
+    Serial.println(response);
+    // Verifica si el servidor respondió correctamente (código 200 OK)
+    if (response.indexOf("HTTP/1.1 200") != -1 || response.indexOf("HTTP/1.1 201") != -1) {
+      Serial.println("Servidor aceptó los datos");
+    } else {
+      Serial.println("Error en la respuesta");
+    }
+
+     espClients.stop();
+  } else {
+    Serial.println("Falló la conexión al servidor");
+  }
+    Serial.println("HTTP POST complete");
+    }
+    
+    else if(networkBuf==0){ char buf[100];
+    strcpy(buf, "/kp1/"); 
+    strcat(buf, (char*)(KAA_APPVERSION_F));
+    //strcpy(buf, kaa_app_ver);
+    strcat(buf, "/dcx/");
+    strcat(buf, (char*)(KAA_TOKEN_F));
+    strcat(buf, "/json");
+    Serial.println(buf);
+       if (clienth.connect(KAA_HTTP, 80)) {
+      clienth.print("POST ");
+      clienth.print(buf);
+      clienth.println(" HTTP/1.1");
+      clienth.print("Host: ");
+      clienth.println(KAA_HTTP);
+      clienth.println("User-Agent: AVINT_SITE_MONITOR_WE02");
+      clienth.println("Connection: close");
+      clienth.print("Content-Length: ");
+      clienth.println(size_dat);
+      clienth.println();
+      Serial.print(envo);
+        clienth.print(envo);
+            delay(250);
+      while (clienth.available()) {
+        Serial.write(clienth.read());
+      }
+      clienth.stop();
+    }
+    Serial.println("HTTP POST complete");
+     
+    }
+    
+  p_envo=false;}
+}
+ */
+void deleteFile(fs::FS &fs, const char * path){
+    Serial.printf("Deleting file: %s\n", path);
+    if(fs.remove(path)){
+        Serial.println("File deleted");
+    } else {
+        Serial.println("Delete failed");
+    }
+}
+bool b_sd=false;
+void save_SD (){ 
+  b_sd=true; Serial.println("guardando datos dataloggggggggggggggggggggg");
+ms_datalog(); writeFile(SD, "/DATAa.json"); appendFile_NOT(SD,"/DATAa.json", ms_da_lis); 
+ 
+}
+
+
+//**************************************
+//************** RESET *****************
+//**************************************
+void delet_reset(){ //Reset de credenciales y NVS 
+unsigned long tiempo_ini; //Variable para el control
+unsigned long tiempo_max= 20; //Variable para el control
+boolean estado_r= false;
+unsigned long tiempo_fin;
+ tiempo_ini=millis()/1000;
+while(digitalRead(Reset)==HIGH){  Codigorgb (); estado_r = true; //Si se presiona el reset dureante 30 segundos o más se resetea
+   tiempo_fin=millis()/1000;}
+  if (estado_r==true){  if (tiempo_fin-tiempo_ini>= 30){ RGBReset.attach(.2,ejemReset);   delay(1000); 
+       
+         if(b_LCD){  
+          LCD.clear();
+         LCD.setCursor(0,0);                LCD.print("REBOOTING REBOOTING"); 
+         LCD.setCursor(0,1);                LCD.print("REBOOTING REBOOTING");
+         LCD.setCursor(0,2);                LCD.print("REBOOTING REBOOTING");
+         LCD.setCursor(0,3);                LCD.print("REBOOTING REBOOTING");
+         }
+         else{
+         LCD.clear(); LCD.setCursor(0,0);   LCD.print("    REBOOTING   "); 
+         LCD.setCursor(0,1);                LCD.print("    REBOOTING   "); }delay(3000);
+         RGBReset.detach();   
+         ESP.restart();    } estado_r==false;      } }   
+//---- END RESET  ----
+//++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+
+
+String getParam(String name){
+  //read parameter from server, for customhmtl input
+  String value;
+  if(wm.server->hasArg(name)) {
+    value = wm.server->arg(name);
+  }
+  return value;
+}
+//**************************************
+//********* SALVAR DATOS NVS ***********
+//**************************************
+void save_W_ConfigCallback () {  
+  Serial.println("SAVE");   //Convetir datos recolectados de Wifi Manager en string
+  
+  
+  preferences.begin("LICENSES", false); //Guardar datos en NVS en el apartado de LICENSES
+  if (W_network!=""){preferences.putString("network",W_network);
+  Serial.print("CONECTION: "); Serial.println(W_network);}
+  if (W_IPFI!=""){preferences.putString("ipfi",W_IPFI);
+  Serial.print("CONECTIONIP: "); Serial.println(W_IPFI);}
+  if (W_ip!=""){preferences.putString("IP",W_ip);
+  Serial.print("IP: "); Serial.println(W_ip);} 
+  if (W_dns!=""){preferences.putString("DNS",W_dns);
+  Serial.print("NDS: "); Serial.println(W_dns);}
+  if (W_gateway!=""){preferences.putString("GATE",W_gateway);
+  Serial.print("GATEWAY: "); Serial.println(W_gateway);}
+  if (W_subnet!=""){preferences.putString("SUB",W_subnet);
+  Serial.print("SUBNET: "); Serial.println(W_subnet);}
+  if (W_KAA_APPVERSION_F!=""){preferences.putString("Version",W_KAA_APPVERSION_F);
+  Serial.print("APP Version: "); Serial.println(W_KAA_APPVERSION_F);}
+  if (W_KAA_TOKEN_F!=""){preferences.putString("Token",W_KAA_TOKEN_F);
+  Serial.print("Token: "); Serial.println(W_KAA_TOKEN_F);}
+  if (W_Client!=""){preferences.putString("Client",W_Client);
+  Serial.print("Client: "); Serial.println(W_Client);}
+    if (W_Location!=""){preferences.putString("Location",W_Location);
+  Serial.print("Location: "); Serial.println(W_Location);}
+  if (W_Latitude!="")  {preferences.putString("Latitude",W_Latitude);
+  Serial.print("Latitude: "); Serial.println(W_Latitude);}
+  if (W_Longitude!="")  {preferences.putString("Longitude",W_Longitude);
+  Serial.print("Longitude: "); Serial.println(W_Longitude);}
+  if (W_Longitude!="")  {preferences.putString("Longitude",W_Longitude);
+  Serial.print("Longitude: "); Serial.println(W_Longitude);}
+  //SUBIR
+  if (W_Senn!="")  {
+    Senn=W_Senn.toInt(); preferences.putUInt("Se",Senn);
+  Serial.print("Senn: "); Serial.println(Senn);}   
+  if (W_TempMax!="")  {
+  TempMax=W_TempMax.toInt(); preferences.putUInt("TempMax", TempMax); 
+  Serial.print("TempMax: "); Serial.println(TempMax);}
+  if (W_TempMin!="")  {
+  TempMin=W_TempMin.toInt();preferences.putUInt("TempMin", TempMin);
+  Serial.print("TempMin: "); Serial.println(TempMin);}
+  if (W_HumMax!="")  {
+  HumMax=W_HumMax.toInt();preferences.putUInt("HumMax", HumMax); 
+  Serial.print("HumMax: "); Serial.println(HumMax);}
+  if (W_HumMin!="")  {
+  HumMin=W_HumMin.toInt();preferences.putUInt("HumMin", HumMin);
+  Serial.print("HumMin: "); Serial.println(HumMin);}
+  if (W_fan_aut!="")  {
+  fan_aut=W_fan_aut.toInt();preferences.putUInt("fan",fan_aut); 
+  Serial.print("fan_aut: "); Serial.println(fan_aut);}
+  if (W_CalibAcel!="")  {
+  CalibAcel=W_CalibAcel.toInt();preferences.putUInt("CalibAcel",CalibAcel);
+  Serial.print("CalibAcel: "); Serial.println(CalibAcel);}
+  if (W_TompSta!="")  {
+  TompSta=W_TompSta.toInt();
+  if(TompSta<5)TompSta=5; 
+  preferences.putUInt("TompSta",TompSta);
+  Serial.print("TompSta: "); Serial.println(TompSta);}
+    //
+
+  
+   preferences.end();     }
+//---- END SALVAR DATOS NVS  ----
+//++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+
+//**************************************
+//******* RECUPERAR DATOS DE NVS *******
+//**************************************
+
+void return_W_Config_Callback (){   //Recuperar datos guardados en NVS
+  Serial.println("RECOVERED DATA");
+  preferences.begin("LICENSES", false);   
+ String  network=preferences.getString("network","");
+ String  IPFI=preferences.getString("ipfi","");
+ ipBuf=preferences.getString("IP","");
+ dnsBuf=preferences.getString("DNS","");
+ gatewayBuf=preferences.getString("GATE","");
+ subnetBuf=preferences.getString("SUB","");
+ String  KAA_APPVERSION = preferences.getString("Version","");
+ String  KAA_TOKEN=preferences.getString("Token",""); 
+ ClientBuf= preferences.getString("Client","");
+ LocationBuf= preferences.getString("Location","");
+ LatitudeBuf= preferences.getString("Latitude","");
+ LongitudeBuf= preferences.getString("Longitude","");
+ TempMax= preferences.getUInt("TempMax",0);
+ TempMin= preferences.getUInt("TempMin",0);
+ HumMax= preferences.getUInt("HumMax",0);
+ HumMin= preferences.getUInt("HumMin",0);
+ TompSta= preferences.getUInt("TompSta",0); 
+ CalibAcel= preferences.getUInt("CalibAcel",0);
+ fan_aut=preferences.getUInt("fan",0);
+ NUMBER_FN= preferences.getUInt("f", 0);
+ //SUBIR
+Senn= preferences.getUInt("Se",0);
+ //
+ if(TempMin>=TempMax){
+  TempMin=TempMax-1;
+  preferences.putUInt("TempMax", TempMax); 
+  preferences.putUInt("TempMin", TempMin); 
+  Serial.print(" Reajuste TempMax: "); Serial.println(TempMax);
+  Serial.print(" Reajuste TempMin: "); Serial.println(TempMin);  
+ }
+if(HumMin>=HumMax){
+  HumMin=HumMax-10; 
+  preferences.putUInt("HumMax", HumMax); 
+  preferences.putUInt("HumMin", HumMin); 
+  Serial.print(" Reajuste HumMax: "); Serial.println(HumMax);
+  Serial.print(" Reajuste HumMin: "); Serial.println(HumMin); 
+}
+if(CalibAcel<=5){
+  CalibAcel=5;preferences.putUInt("CalibAcel",CalibAcel);
+  Serial.print(" Reajuste CalibAcel: "); Serial.println(CalibAcel);
+}
+if(TompSta<20){
+  TompSta=20; preferences.putUInt("TompSta",TompSta);
+  Serial.print(" Reajuste TompSta: "); Serial.println(TompSta);
+}
+
+ preferences.end();
+  
+   networkBuf = network.toInt();      //Convertir datos en enteros
+   banDHCP = IPFI.toInt();  
+   KAA_TOKEN.toCharArray(KAA_TOKEN_FBuf, 60);
+   KAA_APPVERSION.toCharArray(KAA_APPVERSION_FBuf,60); 
+  Serial.print("Coneection: "); Serial.println(networkBuf);
+  Serial.print("DHCP: "); Serial.println(banDHCP);
+  Serial.print("IP: ");Serial.println(ipBuf);
+  Serial.print("DNS: ");Serial.println(dnsBuf);
+  Serial.print("GATEWAY: ");Serial.println(gatewayBuf);
+  Serial.print("SUBNET: ");Serial.println(subnetBuf);
+  Serial.print("App Version: "); Serial.println(KAA_APPVERSION_FBuf);
+  Serial.print("Token: ");Serial.println(KAA_TOKEN_FBuf);
+  Serial.print("Client: "); Serial.println(ClientBuf);
+  Serial.print("Location: "); Serial.println(LocationBuf);
+  Serial.print("Latitude: ");  Serial.println(LatitudeBuf);
+  Serial.print("Longitude: "); Serial.println(LongitudeBuf);
+  Serial.print("TempMax: ");   Serial.println( TempMax); 
+  Serial.print("TempMin: ");   Serial.println( TempMin); 
+  Serial.print("HumMax: ");    Serial.println(HumMax);
+  Serial.print("HumMin: ");    Serial.println(HumMin); 
+  Serial.print("TompSta: ");   Serial.println(TompSta); 
+  Serial.print("CalibAcel: "); Serial.println(CalibAcel);
+  Serial.print("FAN-AUTO: ");Serial.println(fan_aut);
+  Serial.print("FAN-STATUS: ");Serial.println(NUMBER_FN);
+  //SUBIR
+  Serial.print("Senn: ");Serial.println(Senn);
+  //
+ Hardd.begin("HARD", false);   Serial.print("Licence: ");
+
+ Serial_=Hardd.getString("Hd","");
+   Hardd.end();  //Recuperar numero de serie del hardware
+  
+  }
+//---- END RECUPERAR DATOS DE NVS  ----
+//++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+ 
+  
+//**************************************
+//******** WIFI CONNECTION  ************
+//**************************************
+void conectAP(){
+  if (estado==true)rgbcolor (1,0,1); 
+ else rgbcolor(0,0,0); 
+ estado=!estado;
+ }
+ void configModeCallback (WiFiManager *myWiFiManager) {    //Callback para modo AP
+Serial.println("CONNECT TO: ZENTINEL"); //LCD setupWifi.attach(0.2, conectAP);
+ if (!b_LCD){ LCD.clear(); // mostras datos en LCD 16X2
+  LCD.setCursor(0,0);        LCD.print("CONNECT ZENTINEL");
+  LCD.setCursor(0,1);        LCD.print(" IP 192.168.4.1 "); }
+  else{LCD.clear(); // Mostrar datos en LCD 20X4
+  LCD.setCursor(0,0);        LCD.print("   ADD PARAMETERS   ");
+  LCD.setCursor(0,2);        LCD.print("CONNECT TO: ZENTINEL");
+  LCD.setCursor(0,3);        LCD.print(" IP   192.168.4.1   ");}
+    Serial.println(WiFi.softAPIP());
+    if (setup_ban==1){setupWifi.attach(0.2, conectAP);}
+    wifi_pa_sta=1; 
+    Serial.println(myWiFiManager->getConfigPortalSSID());  }
+    
+ 
+ bool ban_y=false;
+WiFiManagerParameter IPFI;  
+WiFiManagerParameter NETWORK;
+WiFiManagerParameter custom_W_ip;
+WiFiManagerParameter custom_W_dns;
+WiFiManagerParameter custom_W_gateway;
+WiFiManagerParameter custom_W_subnet;
+WiFiManagerParameter iot; 
+WiFiManagerParameter custom_W_Version;
+WiFiManagerParameter custom_W_Token;
+WiFiManagerParameter cli; 
+WiFiManagerParameter custom_W_Latitude;
+WiFiManagerParameter custom_W_Longitude;
+//SUBIR
+WiFiManagerParameter SEN;
+WiFiManagerParameter custom_W_TempMax;
+WiFiManagerParameter custom_W_TempMin;
+WiFiManagerParameter custom_W_HumMax;
+WiFiManagerParameter custom_W_HumMin;
+WiFiManagerParameter custom_W_TompSta;
+WiFiManagerParameter custom_W_CalibAcel;
+WiFiManagerParameter custom_W_fan_aut;
+//
+  
+void saveParamCallback(){
+  Serial.println("[CALLBACK] saveParamCallback fired");
+  W_network=getParam("NETWORK");
+  Serial.println("PARAM NETWORK = " + getParam("NETWORK"));   
+  W_IPFI=getParam("IPFI");
+  Serial.println("PARAM IPFI = " + getParam("IPFI"));
+  W_ip=getParam("IP");
+  Serial.println("PARAM IP = " + getParam("IP"));
+  W_dns=getParam("dns");
+  Serial.println("PARAM dns = " + getParam("dns"));
+  W_gateway=getParam("Gateway");
+  Serial.println("PARAM Gateway = " + getParam("Gateway"));
+  W_subnet=getParam("Subnet");
+  Serial.println("PARAM Subnet = " + getParam("Subnet"));
+  W_KAA_APPVERSION_F=getParam("AppVersion");
+  Serial.println("PARAM AppVersion = " + getParam("AppVersion"));
+  W_KAA_TOKEN_F=getParam("Token");
+  Serial.println("PARAM Token = " + getParam("Token"));
+  W_Client=getParam("Client");
+  Serial.println("PARAM Client = " + getParam("Client"));
+  W_Location=getParam("Location");
+  Serial.println("PARAM Location = " + getParam("Location"));
+  W_Latitude=getParam("Latitude");
+  Serial.println("PARAM Latitude = " + getParam("Latitude"));
+  W_Longitude=getParam("Longitude");
+  Serial.println("PARAM Longitude = " + getParam("Longitude"));
+  //SUBIR
+  W_Senn=getParam("Senn");
+  Serial.println("PARAM Senn = " + getParam("Senn"));
+  W_TempMax=getParam("Tx");
+  Serial.println("PARAM TempMax = " + getParam("Tx"));
+  W_TempMin=getParam("Tm");
+  Serial.println("PARAM TempMin = " + getParam("Tm"));
+  W_HumMax=getParam("Hx");
+  Serial.println("PARAM HumMax = " + getParam("Hx"));
+  W_HumMin=getParam("Hm");
+  Serial.println("PARAM HumMin = " + getParam("Hm"));
+  W_TompSta=getParam("TompSta");
+  Serial.println("PARAM TompSta = " + getParam("TompSta"));
+  W_fan_aut=getParam("fan_aut");
+  Serial.println("PARAM fan_aut = " + getParam("fan_aut"));
+  W_CalibAcel=getParam("CalibAcel");
+  Serial.println("PARAM CalibAcel = " + getParam("CalibAcel"));  
+   //  
+}
+void setup_wifi(){ 
+ 
+  WiFi.mode(WIFI_STA);            // explicitly set mode, esp defaults to STA+AP
+  if(setup_ban==1) setupWifi.attach(0.6,conectAP); // start ticker with 0.5 because we start in AP mode and try to connect
+  
+  wm.setAPCallback(configModeCallback); //set callback that gets called when connecting to previous WiFi fails, and enters Access Point mode
+ 
+   
+  const char* custom_network_str = //"<label for='NETWORK'>Connection type</label><br><input type='radio' name='NETWORK' value='0' > ETHERNET<br><input type='radio' name='NETWORK' value='1'> WI-FI<br><br>";
+  //"<hr><b>Add RS485 Sensors</b><br><br>"
+    "<label for='NETWORK'>Network Interface</label>"
+    "<select name='NETWORK' style='display:block; width:100%; padding:5px; margin-bottom:10px;'>"
+    "<option value='0'>ETHERNET </option>"
+    "<option value='1'>WI-FI</option>"
+      "</select>";
+  new (&NETWORK) WiFiManagerParameter(custom_network_str); // custom html input
+  const char* custom_IPFI_str = //"<label for='IPFI'>IP address </label><br><input type='radio' name='IPFI' value='0'> Static IP<br><input type='radio' name='IPFI' value='1'> DHCP<br><br>";
+  //"<hr><b>Add RS485 Sensors</b><br><br>"
+    "<label for='IPFI'>IP Assignment Protocol</label>"
+    "<select name='IPFI' style='display:block; width:100%; padding:5px; margin-bottom:10px;'>"
+    "<option value='1'>DHCP</option>"
+    "<option value='0'>Static IP</option>"
+          "</select>";
+  
+  new (&IPFI) WiFiManagerParameter(custom_IPFI_str); // custom html input
+  const char* W_ip_str ="<label for='IP'>IP address</label><br><input type='text' placeholder='192.168.4.1' name='IP' pattern='\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}'  <br>"; //,placeholder=Por ejemplo, juan@dominio.com";
+   new (&custom_W_ip) WiFiManagerParameter(W_ip_str); // custom html input
+    // WiFiManagerParameter custom_W_ip("IP", "IP address", W_ip, 20,"pattern='\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}'");
+ const char* W_dns_str ="<label for='dns'>DNS </label><br><input type='text' placeholder='8.8.8.8' name='dns' pattern='\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}'  <br>"; //,placeholder=Por ejemplo, juan@dominio.com";
+  new (&custom_W_dns) WiFiManagerParameter(W_dns_str); // custom html input
+  //WiFiManagerParameter custom_W_dns("dns", "DNS ", W_dns, 20,"pattern='\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}'");
+  const char* W_gateway_str ="<label for='gateway'>Gateway </label><br><input type='text' placeholder='192.168.1.254' name='Gateway' pattern='\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}'  <br>"; //,placeholder=Por ejemplo, juan@dominio.com";
+  new (&custom_W_gateway) WiFiManagerParameter(W_gateway_str); // custom html input
+  //WiFiManagerParameter custom_W_gateway("Gateway", "Gateway", W_gateway, 20,"pattern='\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}'");
+  
+  const char* W_subnet_str ="<label for='Subnet'>Subnet </label><br><input type='text' placeholder='255.255.255.0' name='Subnet' pattern='\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}'  <br>"; //,placeholder=Por ejemplo, juan@dominio.com";
+  new (&custom_W_subnet) WiFiManagerParameter(W_subnet_str); // custom html input
+  //WiFiManagerParameter custom_W_subnet("Subnet", "Subnet ", W_subnet, 20,"pattern='\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}'");
+  
+  const char* custom_iot_str = "<hr><b>IoT Cloud</b><br><br>";
+  new (&iot) WiFiManagerParameter(custom_iot_str); // custom html input
+
+  const char* W_Version_str ="<label for='AppVersion'> App Version </label><br><input type='password' /*placeholder='255.255.255.0'*/ name='AppVersion' /*pattern='\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}'*/  <br>"; //,placeholder=Por ejemplo, juan@dominio.com";
+  new (&custom_W_Version) WiFiManagerParameter(W_Version_str); // custom html input
+ // WiFiManagerParameter custom_W_Version("AppVersion", "App Version", W_KAA_APPVERSION_F, 60);
+   const char* W_Token_str ="<label for='Token'> Token </label><br><input type='password' /*placeholder='255.255.255.0'*/ name='Token'   <br>"; //,placeholder=Por ejemplo, juan@dominio.com";
+  new (&custom_W_Token) WiFiManagerParameter(W_Token_str); // custom html input
+//  WiFiManagerParameter custom_W_Token("Token", "Token", W_KAA_TOKEN_F, 60,"type='password'");
+  
+  const char* custom_cli_str = "<hr><b>Client data</b><br><br>";
+  new (&cli) WiFiManagerParameter(custom_cli_str); // custom html input -98.23224178720623
+  WiFiManagerParameter custom_W_Client("Client", "Client ", A_Client, 60); 
+  WiFiManagerParameter custom_W_Location("Location", "Location ", A_Location, 60);
+  const char* W_Latitude_str ="<label for='Latitude'>Latitude </label><br><input type='text' placeholder='19.034534109206955' name='Latitude' <br>"; //,placeholder=Por ejemplo, juan@dominio.com";
+  new (&custom_W_Latitude) WiFiManagerParameter(W_Latitude_str); // custom html input
+ // WiFiManagerParameter custom_W_Latitude("Latitude", "Latitude (DD)", W_Latitude, 60);
+  const char* W_Longitude_str ="<label for='Longitude'>Longitude </label><br><input type='text' placeholder='-98.23224178720623' name='Longitude' <br>"; //,placeholder=Por ejemplo, juan@dominio.com";
+  new (&custom_W_Longitude) WiFiManagerParameter(W_Longitude_str); // custom html input
+  //WiFiManagerParameter custom_W_Longitude("Longitude", "Longitude (DD)", W_Longitude, 60);
+  //SUBIR
+  
+
+  const char* custom_Senn_str =
+  //"<label for='Senn'>Connect Sensors Temp-Hum</label><br><input type='radio' name='Senn' value='0' > NOT<br><input type='radio' name='Senn' value='1'>1 Sensor<br>"
+  //"<input type='radio' name='Senn' value='2'>2 Sensor<br><input type='radio' name='Senn' value='3'>3 Sensor<br>"
+ // "<input type='radio' name='Senn' value='4'>4 Sensor<br><br>";
+    "<hr><b>Config Sensors</b><br><br>"
+    "<label for='Senn'>Temperature and Humidity Sensors:</label>"
+    "<select name='Senn' style='display:block; width:100%; padding:5px; margin-bottom:10px;'>"
+    "<option value='0'>Disabled </option>"
+    "<option value='1'>1 Sensor (Basic Monitoring)</option>"
+    "<option value='2'>2 Sensors (Dual Comparison)</option>"
+    "<option value='3'>3 Sensors (Triple Analysis)</option>"
+    "<option value='4'>4 Sensors (Full Coverage)</option>"
+    "</select>";
+  new (&SEN) WiFiManagerParameter(custom_Senn_str); // custom html input
+  const char* custom_TempMax_str = 
+  "<label for='Tx'>Temperature alert On (°C)</label><br><input type='text' placeholder='27' name='Tx' pattern='[0-9]*'>";
+  new (&custom_W_TempMax) WiFiManagerParameter(custom_TempMax_str); // custom html input
+  const char* custom_TempMin_str =
+  "<label for='Tm'>Temperature alert Off (°C)</label><br><input type='text' placeholder='25' name='Tm' pattern='[0-9]*' >";
+  new (&custom_W_TempMin) WiFiManagerParameter(custom_TempMin_str); // custom html input
+  const char* custom_HumMax_str = 
+  "<label for='Hx'>Humidity alert On (%)</label><br><input type='text' placeholder='30' name='Hx' pattern='[0-9]*'";
+  new (&custom_W_HumMax) WiFiManagerParameter(custom_HumMax_str); // custom html input
+  const char* custom_HumMin_str = 
+  "<label for='Hm'>Humidity alert Off (°C)</label><br><input type='text' placeholder='20' name='Hm' pattern='[0-9]*'>";
+  new (&custom_W_HumMin) WiFiManagerParameter(custom_HumMin_str); // custom html input
+   const char* custom_CalibAcel_str =
+    "<label for='CalibAcel'>Anti-vandal sensor sensitivity</label>"
+    "<select name='CalibAcel' style='display:block; width:100%; padding:5px; margin-bottom:10px;'>"
+    "<option value='10'>10</option>"
+    "<option value='20'>20</option>"
+    "<option value='30'>30</option>"
+    "<option value='40'>40</option>"
+    "<option value='50'>50</option>"
+    "<option value='60'>60</option>"
+    "<option value='70'>70</option>"
+    "<option value='80'>80</option>"
+    "<option value='90'>90</option>"
+    "</select>";
+  new (&custom_W_CalibAcel) WiFiManagerParameter(custom_CalibAcel_str); // custom html input
+  const char* custom_TompSta_str = 
+  "<label for='TompSta'>Data refresh rate (Seg)</label><br><input type='text' placeholder='300' name='TompSta' pattern='[0-9]*'  <br>";
+  //"<label for='Tompsta'>Data refresh rate</label><br><input type='number'placeholder='Ej: 300'name='Tompsta'   min='10'   max='86399' <br>";
+    new (&custom_W_TompSta) WiFiManagerParameter(custom_TompSta_str); // custom html input
+  const char* custom_fan_aut_str =
+    "<label for='fan_aut'>Fan configuration</label>"
+    "<select name='fan_aut' style='display:block; width:100%; padding:5px; margin-bottom:10px;'>"
+    "<option value='0'>Manual mode </option>"
+    "<option value='1'>Automatic mode</option>"
+    "</select>";
+  new (&custom_W_fan_aut) WiFiManagerParameter(custom_fan_aut_str); // custom html input//
+ 
+unsigned long tiempo_ini; //Variable para el control
+boolean estado_r= false;
+unsigned long tiempo_fin;
+ tiempo_ini=millis()/1000;
+while(digitalRead(Reset)==HIGH){       estado_r = true; //Si se presiona el reset dureante 30 segundos o más se resetea
+   tiempo_fin=millis()/1000;}
+  if (estado_r==true){   if (tiempo_fin-tiempo_ini>=30){    ban_y=true;
+  wm.addParameter(&NETWORK);
+  wm.addParameter(&IPFI);
+  wm.addParameter(&custom_W_ip);//Añadir Parametros a servidor
+  wm.addParameter(&custom_W_dns);//Añadir Parametros a servidor
+  wm.addParameter(&custom_W_gateway);//Añadir Parametros a servidor
+  wm.addParameter(&custom_W_subnet);//Añadir Parametros a servidor
+  wm.addParameter(&iot);   
+  wm.addParameter(&custom_W_Version);//Añadir Parametros a servidor
+  wm.addParameter(&custom_W_Token);//Añadir Parametros a servidor 
+  wm.addParameter(&cli);
+  wm.addParameter(&custom_W_Client);  //Añadir Parametros a servidor
+  wm.addParameter(&custom_W_Location);  //Añadir Parametros a servidor
+  wm.addParameter(&custom_W_Latitude);                //Añadir Parametros a servidor
+  wm.addParameter(&custom_W_Longitude);               //Añadir Parametros a servidor
+  //SUBIR
+  wm.addParameter(&SEN);  
+  wm.addParameter(&custom_W_TempMax);
+  wm.addParameter(&custom_W_TempMin);
+  wm.addParameter(&custom_W_HumMax);
+  wm.addParameter(&custom_W_HumMin);
+  wm.addParameter(&custom_W_CalibAcel);
+  wm.addParameter(&custom_W_TompSta);
+  wm.addParameter(&custom_W_fan_aut);  
+  
+    //
+  wm.setSaveParamsCallback(saveParamCallback);
+  wm.setParamsPage(false);
+  } else{ban_y=false;}
+estado_r==false; } 
+
+ if (networkBuf==0){ // activar portal si esta en modo ethernet  
+   if(ban_y){
+if (!wm.startConfigPortal("SITE MONITOR","12345678")) { //Determinar SSID como "ZENTINEL" con PASSWORD "12345678"
+Serial.println("failed to connect and hit timeout");     }
+   }
+  
+  }
+else if(networkBuf==1){ //activar portal si esta en modo wifi
+  if (ban_y){
+   if (!wm.startConfigPortal("SITE MONITOR","12345678")) { //Determinar SSID como "ZENTINEL" con PASSWORD "12345678"
+Serial.println("failed to connect and hit timeout");    }
+}
+return_W_Config_Callback (); //recuperar datos de memoria 
+if(banDHCP==0){ // si se va a conectar con ip fija en modo wifi
+  IPAddress ip,myDns,gateway,subnet;
+  ip.fromString(ipBuf);          Serial.println("Device IP Address retrieved: ");  Serial.println(ip);
+  myDns.fromString(dnsBuf);      Serial.println("IP Address dns retrieved: ");  Serial.println(myDns);
+  gateway.fromString(gatewayBuf);Serial.println("IP Address gatway retrieved: ");  Serial.println(gateway);
+  subnet.fromString(subnetBuf);  Serial.println("Subnet mask  retrieved: ");  Serial.println(subnet);
+ wm.setSTAStaticIPConfig(ip, gateway, subnet,myDns); // optional DNS 4th argument             //Inicializar con wifi ip estatica
+}
+  
+  //Conectar  modo wifi 
+if (!wm.autoConnect("SITE MONITOR","12345678")) { //Determinar SSID como "ZENTINEL" con PASSWORD "12345678"
+Serial.println("failed to connect and hit timeout");   } 
+
+}
+
+
+  setupWifi.detach();// termina parpadeo de rgb
+if(wifi_pa_sta==1){save_W_ConfigCallback();  }//Guardar datos en NVS 
+return_W_Config_Callback ();
+ 
+
+//si esta en modo wifi se imprimen datos 
+if(networkBuf==1){ client= new PubSubClient(espClient);
+    IP_FIN=WiFi.localIP().toString();              
+    if(setup_ban==1){  // si esta en reinicio largo
+      if (b_LCD){
+   LCD.clear();LCD.setCursor(0,1);        LCD.print("WiFi ");          Serial.print("WIFI: "); 
+   if(banDHCP==0){ LCD.setCursor(5,1);        LCD.print("static IP ");          Serial.println("static IP ");
+   }else{ LCD.setCursor(5,1);        LCD.print("DHCP");          Serial.println("DHCP"); } }
+   else{    
+   LCD.clear();LCD.setCursor(0,0);        LCD.print("WiFi ");          Serial.println("WIFI ");
+   if(banDHCP==0){ LCD.setCursor(5,0);        LCD.print("static IP ");          Serial.println("static IP ");
+   }else{ LCD.setCursor(5,0);        LCD.print("DHCP");          Serial.println("DHCP"); }
+  
+   }
+    delay(200);
+  if(WiFi.status() == WL_CONNECTED){  
+    if(b_LCD){
+      LCD.setCursor(0,1);       LCD.print(WiFi.localIP()); 
+    }
+     else{LCD.setCursor(0,1);       LCD.print(WiFi.localIP()); }
+           Serial.print("IP: "); Serial.println(WiFi.localIP()); delay(4000);  }
+  else {
+    if(b_LCD){
+      LCD.setCursor(0,2);  LCD.print(F("Not connected")); Serial.print("Not connected");  
+    }
+  else{
+      LCD.setCursor(0,1);  LCD.print(F("Not connected")); Serial.print("Not connected");  
+    }
+  
+  delay(4000);} 
+  
+  }
+  
+  if(setup_ban==2){// si esta en reinicio corto
+    Serial.println("WIFI: "); 
+  if(WiFi.status() == WL_CONNECTED){Serial.print("IP: "); Serial.println(WiFi.localIP()); }
+  else { Serial.print("Not connected");   }
+}
+    
+    }
+
+ // si esta en modo eternet    
+else if (networkBuf==0) { if (WiFi.status()== WL_CONNECTED){WiFi.disconnect();wm.resetSettings();} // se asegura que no este concectado wifi
+    WiFi.macAddress(mac); if (mac[5]==0xFF) mac[5]--; else mac[5]++; // se toma la macaddress del modulo de wifi, y se modifica el ultimo numero
+    client= new PubSubClient(clienth); // se establece el cliente ethetnet
+    Ethernet_Setup (setup_ban);  IP_FIN=Ethernet.localIP().toString();} // se ejecuta la funcion para conectar a etehernet y se almacena la direcion ip en una variable para ,metadatos
+
+
+
+}
+
+
+void Ethernet_Reconnect (){
+
+  if (networkBuf==0){
+  digitalWrite(pinSD,HIGH);  // Se desactiva el modulo  spi de la sd
+  digitalWrite(pinEthe,LOW); // se activa el modulo etehernet spi
+IPAddress ip,myDns,gateway,subnet; 
+
+if(banDHCP==0){ 
+  ip.fromString(ipBuf);          Serial.println("Device IP Address retrieved: ");  Serial.println(ip);
+  myDns.fromString(dnsBuf);      Serial.println("IP Address dns retrieved: ");  Serial.println(myDns);
+  gateway.fromString(gatewayBuf);Serial.println("IP Address gatway retrieved: ");  Serial.println(gateway);
+  subnet.fromString(subnetBuf);  Serial.println("Subnet mask  retrieved: ");  Serial.println(subnet);
+}                                                                                               
+                                                                                               
+ 
+Ethernet.init(pinEthe);   // MKR ETH shield
+if (banDHCP==0) { Serial.println("Initialize Ethernet reconnect with static IP:"); 
+   Ethernet.begin(mac, ip, myDns, gateway,subnet);
+      if (Ethernet.hardwareStatus() == EthernetNoHardware) {
+      Serial.println("Ethernet shield was not found.  Sorry, can't run without hardware. :(");   
+           } 
+    while (Ethernet.linkStatus() == LinkOFF) {
+      Serial.println("Ethernet cable is not connected.");
+         }
+     Serial.print("My IP address: ");
+     Serial.println(Ethernet.localIP());
+
+       } 
+    
+if (banDHCP==1) {  Serial.println("Initialize Ethernet reconnect with DHCP:");
+  if (Ethernet.begin(mac) == 0) {
+    Serial.println("Failed to configure Ethernet using DHCP"); 
+    if (Ethernet.hardwareStatus() == EthernetNoHardware) {
+      Serial.println("Ethernet shield was not found.  Sorry, can't run without hardware. :(");
+       
+    } 
+    while (Ethernet.linkStatus() == LinkOFF) {
+      Serial.println("Ethernet cable is not connected.");
+       }   
+    }
+   
+ else {     Serial.print("IP:");   Serial.println(Ethernet.localIP());        
+Serial.print("My IP address: ");
+Serial.println(Ethernet.localIP());} 
+ } 
+  send_ON_e ();               }
+}        
+//---- END WIFI CONNECTION  ----
+//++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+
+//**************************************
+//***** END ETHERNET CONNECTION  *******
+//**************************************
+//IPAddress ip(132, 168, 4, 123);
+
+
+void Ethernet_Setup (int ban_set){
+  digitalWrite(pinSD,LOW);  // Se desactiva el modulo  spi de la sd
+  digitalWrite(pinEthe,HIGH); // se activa el modulo etehernet spi
+IPAddress ip,myDns,gateway,subnet; 
+if(ban_set==1){
+  if(b_LCD){
+    LCD.clear();LCD.setCursor(0,1);        LCD.print("Ethernet");  
+  }
+  else{LCD.clear();LCD.setCursor(0,0);        LCD.print("Ethernet");  
+  }
+}
+if(banDHCP==0){ 
+  ip.fromString(ipBuf);          Serial.println("Device IP Address retrieved: ");  Serial.println(ip);
+  myDns.fromString(dnsBuf);      Serial.println("IP Address dns retrieved: ");  Serial.println(myDns);
+  gateway.fromString(gatewayBuf);Serial.println("IP Address gatway retrieved: ");  Serial.println(gateway);
+  subnet.fromString(subnetBuf);  Serial.println("Subnet mask  retrieved: ");  Serial.println(subnet);
+}                                                                                               
+                                                                                               
+ 
+Ethernet.init(pinEthe);   // MKR ETH shield
+if (banDHCP==0) { Serial.println("Initialize Ethernet with static IP:"); 
+if(ban_set==1){
+  if(b_LCD){
+    LCD.setCursor(9,0);        LCD.print("static IP");  
+  }
+ else{  LCD.setCursor(9,0);        LCD.print("static IP"); }  delay(2000);}
+   Ethernet.begin(mac, ip, myDns, gateway,subnet);
+      if (Ethernet.hardwareStatus() == EthernetNoHardware) {
+      Serial.println("Ethernet shield was not found.  Sorry, can't run without hardware. :(");  delay(10); 
+      if(ban_set==1){
+        if(b_LCD){
+        LCD.setCursor(0,2);        LCD.print("hardware not found"); }
+        else{LCD.setCursor(0,1);        LCD.print("hardware not found");}   delay(3000);} 
+       ESP.restart();    } 
+    while (Ethernet.linkStatus() == LinkOFF) {
+      Serial.println("Ethernet cable is not connected.");
+       if(ban_set==1){
+        if(b_LCD){ LCD.setCursor(0,2);        LCD.print("cable disconnected");}
+        else{ LCD.setCursor(0,1);        LCD.print("cable disconnected"); }  delay(3000);} 
+       delay(10);  }
+     Serial.print("My IP address: ");
+     Serial.println(Ethernet.localIP());
+   if(ban_set==1){
+    if(b_LCD){
+      LCD.setCursor(0,2);        LCD.print(Ethernet.localIP());
+    }
+   else{ LCD.setCursor(0,1);        LCD.print(Ethernet.localIP()); }  delay(4000);   } 
+       } 
+    
+if (banDHCP==1) {  Serial.println("Initialize Ethernet with DHCP:");
+if(ban_set==1){
+  if(b_LCD){ LCD.setCursor(9,1);        LCD.print("DHCP"); }
+ else{ LCD.setCursor(9,0);        LCD.print("DHCP");}
+ delay(2000);}
+  if (Ethernet.begin(mac) == 0) {
+    Serial.println("Failed to configure Ethernet using DHCP");delay(10); ESP.restart();
+    if (Ethernet.hardwareStatus() == EthernetNoHardware) {
+      Serial.println("Ethernet shield was not found.  Sorry, can't run without hardware. :(");
+      if(ban_set==1){
+        if (b_LCD){
+          LCD.setCursor(0,2);        LCD.print("hardware not found"); 
+        }
+      else{  LCD.setCursor(0,1);        LCD.print("hardware not found");}   delay(3000);} 
+      delay(500); ESP.restart();
+    } 
+    while (Ethernet.linkStatus() == LinkOFF) {
+      Serial.println("Ethernet cable is not connected.");delay(10);
+     if(ban_set==1){
+      if(b_LCD){LCD.setCursor(0,2);        LCD.print("cable disconnected");   }
+    else{LCD.setCursor(0,1);        LCD.print("cable disconnected"); }  delay(3000);}   
+    }
+   }
+  else {     Serial.print("IP:");   Serial.println(Ethernet.localIP());         delay(10);
+  if(ban_set==1){
+    if(b_LCD){LCD.setCursor(0,2);        LCD.print(Ethernet.localIP()); }
+    else{ LCD.setCursor(0,1);        LCD.print(Ethernet.localIP()); }
+    delay(4000);}
+Serial.print("My IP address: ");
+Serial.println(Ethernet.localIP());} 
+ }
+}        
+//---- END ETHERNET CONNECTION  ----
+//++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+
+
+//**************************************
+//*******  STATUS CONNECTION   *********
+//**************************************
+int eeth=1;
+void statusconections(){
+  if (networkBuf==1){ IP_FIN=WiFi.localIP().toString();
+  if (WiFi.status() == WL_CONNECTED){//Check if WiFi is connected and shows status (WiFi or ----) on the upper rigth screen
+   long rssi= (WiFi.RSSI())+100;  
+  if (rssi==0)    ewifi= 1; // se alamacena informacion para mostrar icono de wifi-lcd
+  if(0<rssi<26)   ewifi= 2; 
+  if(25<rssi<51)  ewifi= 3;
+  if(50<rssi<76)  ewifi= 4;
+  if(75<rssi<101) ewifi= 5;
+    Serial.print ("WiFi Connected  "); Serial.println(rssi);
+    } 
+else {ewifi = 1; Serial.println ("WiFi DISCONNECTED ");  }
+} 
+  
+else if (networkBuf==0){   
+   if (Ethernet.linkStatus() == LinkON) {
+    Serial.println("Link status: On");
+    ewifi= 6; 
+    Serial.print ("Ethernet Connected   "); 
+    //Ethernet.maintain(); 
+    Serial.print("IP ");  Serial.println(Ethernet.localIP());
+    IP_FIN=Ethernet.localIP().toString();
+    eeth=1;// todo bien 
+  }
+  else if (Ethernet.linkStatus() == LinkOFF) {
+    
+    Serial.println("The cable is disconnected");
+    Serial.println("Link status: Off");
+    ewifi= 1;
+    eeth=0;//ethernet no conectado
+      } 
+      else { ewifi= 1;}
+  }
+  unsigned long t_descnn=0;
+  bool b_r_T=false;
+if(!client->connected()){emqtt = 0; if(!b_r_T){ t_descnn=millis()/1000; b_r_T=true;}}  //Determinar iconos para IoT display LCD 
+  else      {emqtt = 1; b_r_T=false; Serial.println ("IoT Cloud Connected "); }
+ }
+//---- END STATUS CONNECTION  ----
+//++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++ 
+
+//**************************************
+//*********** RECONECT_WIFI ************
+//**************************************      
+void reconect_WF (){  //Reconectar WiFi en caso de estar desconctado
+   if (networkBuf==1){
+    if( WiFi.status() == WL_DISCONNECTED){ 
+   
+        Serial.println ("WiFi DISCONNECTED "); 
+        WiFi.mode(WIFI_STA);   not_print_lcd= 1; 
+       wm.setConfigPortalTimeout(1);
+      
+    if(!wm.autoConnect("SITE MONITOR","12345678")) {
+           Serial.println("failed to connect and hit timeout"); }  delay(200);
+    } }
+    }
+             
+//---- END RECONECT_WIFI  ----
+//++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+
+
+
+//**************************************
+//********** ENVIAR METADATOS **********
+//**************************************
+void composeAndSendMetadata_1() {  //Enviar metadatos para identificar dispositivo 1/2
+  String pruebadoc_data1 = "";
+  
+  
+  StaticJsonDocument<500> doc_data1;
+  doc_data1["Software"]  = swver;//"02-MPS-";
+  doc_data1["Hardware"]  = "02-MPS-";
+  doc_data1["Serial"]    = Serial_; //"003" ;
+  doc_data1["Location"]  = Location;
+  doc_data1["Device"]    = "ZENTINEL-32u"; 
+  doc_data1["Longitude"] = Longitude;
+  doc_data1["Latitude"]  = Latitude; 
+  kaa->sendMetadata(doc_data1.as<String>().c_str()); 
+
+  String pruebadoc_data2 = ""; 
+  char bu[60]; 
+ sprintf(bu,"%02X:%02X:%02X:%02X:%02X:%02X",mac[0],mac[1],mac[2],mac[3],mac[4],mac[5]);
+  //%02X
+  String ssn="";
+  if(Senn==1){ssn="1 Sensor";}//";}// (Basic Monitoring)";}
+  else if(Senn==2){ssn="2 Sensors";}// (Dual Comparison)";}
+  else if(Senn==3){ssn="3 Sensors";}// (Triple Analysis)";}
+  else if(Senn==4){ssn="4 Sensors";}// /*(Full Coverage)*/";}
+  else {ssn="Disabled";}
+  StaticJsonDocument<500> doc_data2;
+    doc_data2["IP"]       = IP_FIN;
+  if (networkBuf==1){doc_data2["Mac"]      = WiFi.macAddress();}else{doc_data2["Mac"]=bu;} //Ethernet.MACAddress();}
+  doc_data2["Client"]  = ClientA;
+  doc_data2["Tmax"]  = TempMax;
+  doc_data2["Tmin"]  = TempMin;
+  doc_data2["Hmax"]  = HumMax;
+  doc_data2["Hmin"]  = HumMin;
+  doc_data2["TimeUp"]  = TompSta;
+    //"Aut":true,"Cal":50,"Senn":"4","Hx":50
+  //doc_data2["Hum_Max"]  = HumMax;
+  kaa->sendMetadata(doc_data2.as<String>().c_str());  
+
+//client->publish("kp1/d0nq6lp3upnc73e64uq0-v1/cmx/MAULEC-PUE-MDF_S1-TOKEN-001/config/json/154",doc_data2.as<String>().c_str());
+  StaticJsonDocument<500> doc_data3;
+  doc_data3["Sens"] =CalibAcel;
+  doc_data3["Senn"] =ssn;
+  if(fan_aut==1){  doc_data3["FanAct"]  = "Automatic"; } else{ doc_data3["FanAct"]  = "Manual";}
+  kaa->sendMetadata(doc_data3.as<String>().c_str());
+    
+  } //19.016967, -98.193763
+//-------- END ENVIAR METADATOS  -------
+//++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+
+//**************************************
+//***** ENVIAR ALERTA DE REINICIO ******
+//**************************************
+//SUBIR
+void send_ON_e (){  //Enviar Alerta de reinicio de MCU
+DateTime ts = rtc.now(); 
+StaticJsonDocument<200> MensajeON;
+
+MensajeON["p"] = 1;
+MensajeON["ts"]      = ts.unixtime();
+kaa->sendDataRaw(MensajeON.as<String>().c_str());}
+
+void send_ON (){  //Enviar Alerta de reinicio de MCU
+DateTime ts = rtc.now(); 
+StaticJsonDocument<200> MensajeON;
+
+MensajeON["ON"] = 1;
+MensajeON["A"] = NUMBER_AC;       //Ventilador;
+MensajeON["F"] = NUMBER_FN;       //Acceso
+MensajeON["B"] = NUMBER_BC;       //Beacon
+MensajeON["ts"]      = ts.unixtime();
+kaa->sendDataRaw(MensajeON.as<String>().c_str());}
+
+//-------- END ENVIAR ALERTA DE REINICIO  -------
+//++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+
+//**************************************
+//***** ENVIAR ESTADO DE SENSORES ******
+//**************************************
+void sendOutputsState (){  //Enviar estado de sensores 
+Ban_MEN=0;   C_S_msg=1; C_S_msg_T=1; C_S_msg_H=1;
+DateTime ts = rtc.now();
+ int DoorJson;                    //Puerta
+  int SmokeJson;                   //Humo
+  int WatrJson;                   //Inundación
+ 
+  int MovJson;                     //Movimiento
+  int TempJson;                  //Temperatura
+  int HumJson;                   //Humedad
+  if (fail_sen_DHT_H==1) {count_f_H++;fail_sen_DHT_H=0;}else {count_f_H=0;   }  
+  if(count_f_H==5){count_f_H=0;  HumJson = 0; } else {HumJson = hum;}
+  if (fail_sen_DHT_T==1) {count_f_T++;  fail_sen_DHT_T=0;}else {count_f_T=0;   }  
+  if(count_f_T==5){count_f_T=0; TempJson= 0; } else {TempJson = temp;}
+
+  if (OrderInterruption == 1){DoorJson=1;}    else {DoorJson=Doorsta;}
+  if (OrderInterruption == 2){SmokeJson=1;}   else {SmokeJson=Smokesta;}
+  if (OrderInterruption == 3){ MovJson=1;}   else {MovJson = Movsta;}
+  if (OrderInterruption == 4){ WatrJson=1;}   else {WatrJson = Watrsta;}
+    StaticJsonDocument<400> Mensajefinal;
+  
+Mensajefinal["T"]        = TempJson;   
+Mensajefinal["H"]        = HumJson;
+Mensajefinal["D"]        = DoorJson; 
+Mensajefinal["S"]        = SmokeJson; 
+Mensajefinal["W"]        = WatrJson;  
+Mensajefinal["M"]        = MovJson;
+Mensajefinal["A"]        = NUMBER_AC;    
+Mensajefinal["F"]        = NUMBER_FN; 
+Mensajefinal["K"]        = OKsta;
+Mensajefinal["V"]        = Vansta;
+Mensajefinal["sT"]       = THsta;
+Mensajefinal["ts"]      = ts.unixtime();
+//Mensajefinal[11]["staH"]       = staHJson;
+kaa->sendDataRaw(Mensajefinal.as<String>().c_str());  Ban_MEN=1; }
+//-------- END ENVIAR ESTADO DE SENSORES -------
+//++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+
+void sendStateTH(){
+//SUBIR
+if (Senn!=0){
+  DateTime ts = rtc.now();
+  StaticJsonDocument<200> Mensajefinal;
+  int n=0;
+if (ct2!=0||ct3!=0||ct4!=0||ct5!=0){ Mensajefinal["ts"]      = ts.unixtime();n=1;}
+if(Senn>=1&&ct2!=0 ){
+  ptemp2=sum_t2/ct2 ;sum_t2=0;
+  phum2=sum_h2/ct2 ; sum_h2=0;ct2=0;
+Mensajefinal["T2"]        = ptemp2;   
+Mensajefinal["H2"]        = phum2; }
+if(Senn>=2&&ct3!=0){
+   ptemp3=sum_t3/ct3 ;sum_t3=0;
+   phum3=sum_h3/ct3 ; sum_h3=0;ct3=0;
+Mensajefinal["T3"]        = ptemp3;   
+Mensajefinal["H3"]        = phum3; }
+if(Senn>=3&&ct4!=0){
+   ptemp4=sum_t4/ct4 ;sum_t4=0;
+   phum4=sum_h4/ct4 ; sum_h4=0;ct4=0;
+Mensajefinal["T4"]        = ptemp4;   
+Mensajefinal["H4"]        = phum4; }
+if(Senn>=4&&ct5!=0){
+   ptemp5=sum_t5/ct5 ;sum_t5=0;
+   phum5=sum_h5/ct5 ; sum_h5=0;ct5=0;
+Mensajefinal["T5"]        = ptemp5;   
+Mensajefinal["H5"]        = phum5;}
+if (n)kaa->sendDataRaw(Mensajefinal.as<String>().c_str()); 
+}
+ 
+}
+//**************************************
+//***** ENVIAR ESTADO DE COMANDOS ******
+//**************************************
+void sendStateAcFc(){ //Enviar datos de comandos 
+ DateTime ts = rtc.now();
+    StaticJsonDocument<200> Mensaje_AC_Fn;
+  
+Mensaje_AC_Fn["A"] = NUMBER_AC;       //Ventilador
+Mensaje_AC_Fn["F"]    =NUMBER_FN;       //Acceso
+Mensaje_AC_Fn["B"] = NUMBER_BC;       //Beacon
+Mensaje_AC_Fn["ts"]= ts.unixtime();
+kaa->sendDataRaw(Mensaje_AC_Fn.as<String>().c_str()); }
+//-------- END ENVIAR ESTADO DE COMANDOS -------
+//++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+
+//**************************************
+//***** ENVIAR ESTADO DE VANDALISMO ****
+//**************************************
+void sendStateVan(){//Enviar estado de vandalismo solo en caso de que suceda
+ DateTime ts = rtc.now();  
+ StaticJsonDocument<200> Mensaje_Van;   
+Mensaje_Van["V"]         = Vansta;
+Mensaje_Van["ts"]      = ts.unixtime(); 
+kaa->sendDataRaw(Mensaje_Van.as<String>().c_str()); }
+//-------- END ENVIAR ESTADO DE VANDALISMO -------
+//++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+
+//**************************************
+//******** IoT Cloud RECONNECT *********
+//**************************************
+void reconnect() 
+{  if(networkBuf==1 && ewifi!=1){
+   if (!client->connected())  {
+    Serial.print("Trying connection IoT Cloud...");
+    String clientId = "AVINT_H_W_";   // Create a Client ID
+    clientId += String(random(0xffff), HEX); //Add a random number to make unique the Client ID
+    if (client->connect(clientId.c_str())) // Try to connect to MQTT broker
+       {Serial.println("CONNECTED!");
+       
+        kaa->connect();   
+        composeAndSendMetadata_1();
+        
+            }
+     else  { Serial.print("failed :( with error ->");
+        Serial.print(client->state());
+        Serial.println("Retry in 5 seconds");
+             }  }  }
+else if(networkBuf==0 && ewifi!=1){
+   if (!client->connected())  {
+    Serial.print("Trying connection IoT Cloud...");
+    String clientId = "AVINT_H_W_";   // Create a Client ID
+    clientId += String(random(0xffff), HEX); //Add a random number to make unique the Client ID
+    if (client->connect(clientId.c_str())) // Try to connect to MQTT broker
+       {Serial.println("CONNECTED!");
+        kaa->connect();       composeAndSendMetadata_1();
+             } 
+     else  { Serial.print("failed :( with error ->");
+        Serial.print(client->state());
+        Serial.println("Retry in 5 seconds");
+            }  }  }       
+        
+       
+        
+        
+        } 
+void reconnect_set() 
+{  if(networkBuf==1 && ewifi!=1){
+   while (!client->connected())  {
+    Serial.print("Trying connection IoT Cloud...");
+    String clientId = "AVINT_H_W_";   // Create a Client ID
+    clientId += String(random(0xffff), HEX); //Add a random number to make unique the Client ID
+    if (client->connect(clientId.c_str())) // Try to connect to MQTT broker
+       {Serial.println("CONNECTED!");
+        kaa->connect();        composeAndSendMetadata_1();
+             }
+     else  { Serial.print("failed :( with error ->");
+        Serial.print(client->state());
+        Serial.println("Retry in 5 seconds");
+             }  }  }
+else if(networkBuf==0 && ewifi!=1){
+   while (!client->connected())  {
+    Serial.print("Trying connection IoT Cloud...");
+    String clientId = "AVINT_H_W_";   // Create a Client ID
+    clientId += String(random(0xffff), HEX); //Add a random number to make unique the Client ID
+    if (client->connect(clientId.c_str())) // Try to connect to MQTT broker
+       {Serial.println("CONNECTED!");
+        kaa->connect();       composeAndSendMetadata_1();
+            } 
+     else  { Serial.print("failed :( with error ->");
+        Serial.print(client->state());
+        Serial.println("Retry in 5 seconds");
+            }  }  }       
+        
+        
+        
+        
+        
+        } 
+//---- END IoT Cloud RECONNECT ----
+//++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+
+
+void act_parath(){ // guardar datos en nvs al recibir configuracion de kaa 
+if(TempMin>=TempMax)TempMin=TempMax-1;
+if(HumMin>=HumMax)HumMin=HumMax-10; 
+if(CalibAcel<=5)CalibAcel=5;
+if(TompSta<5)TompSta=5; 
+String ds =String(TempMin); 
+String cu =String(HumMin);
+String fff=String(fan_aut);
+String Tom=String(TompSta);
+String Cal=String(CalibAcel);
+preferences.begin("LICENSES", false); //Guardar datos en NVS en el apartado de LICENSES
+preferences.putUInt("TempMax", TempMax); 
+preferences.putUInt("TempMin", TempMin); 
+preferences.putUInt("HumMax", HumMax); 
+preferences.putUInt("HumMin", HumMin);
+preferences.putUInt("fan",fan_aut); 
+preferences.putUInt("TompSta",TompSta);
+int Cali=preferences.getUInt("CalibAcel",0);
+preferences.putUInt("CalibAcel",CalibAcel);
+preferences.putUInt("Se",Senn);
+preferences.end();
+
+ //adxl.powerOn();                                  // Power on the ADXL345
+  adxl.setRangeSetting(2);                         // Give the range settings Accepted values are 2g, 4g, 8g or 16g
+  adxl.setActivityXYZ(1, 1, 1);                    // Set to activate Vanement detection in the axes "adxl.setActivityXYZ(X, Y, Z);" (1 == ON, 0 == OFF)
+  adxl.setActivityThreshold(CalibAcel);            // 62.5mg per increment   // Set activity   // Inactivity thresholds (0-255)
+  adxl.setImportantInterruptMapping(2,2, 1,1, 1);  // Sets "adxl.setEveryInterruptMapping(single tap, double tap, free fall, activity, inactivity);" 
+  adxl.ActivityINT(1);                             // Turn on Interrupts for each mode (1 == ON, 0 == OFF)
+  adxl.InactivityINT(0);
+  adxl.FreeFallINT(0);
+  adxl.doubleTapINT(0);
+  adxl.singleTapINT(0);
+ if(Cali!=CalibAcel) ESP.restart();
+}
+//**************************************
+//******* CALLBACKS MENSAJES  **********
+//************************************** 
+void callback(char* topic, byte* payload, unsigned int length) { 
+ String incoming="";
+ 
+ Serial.print("Mensaje recibido desde -> ");
+ Serial.println(topic);
+ for (int i = 0; i < length; i++) {
+   Serial.print((char)payload[i]); 
+   incoming += (char)payload[i];  }
+  incoming.trim(); 
+
+   kaa->messageArrivedCallback(topic, (char*)payload, length); 
+
+
+
+  int index = incoming.indexOf('config');
+  
+   if(incoming!="" && index!=-1){ Serial.println("Configuration received");
+  /* Serial.println("Configuration received");
+   Serial.println("Configuration received");Serial.println("Configuration received");
+   Serial.println("Configuration received");
+   Serial.println("Configuration received");
+   Serial.println("Configuration received");
+   Serial.println("Configuration received");
+   Serial.println("Configuration received");
+   Serial.println("Configuration received");*/
+    DynamicJsonDocument doc_1(600);
+   DeserializationError error = deserializeJson(doc_1,incoming);
+   if (error) {  Serial.print(F("deserializeJson() failed: "));    Serial.println(error.c_str());  }
+   else{
+    //SUBIR
+    //String hh="";
+JsonObject config = doc_1["config"];
+    if (config.containsKey("Tx")){Serial.print("TempMax received "); TempMax = doc_1["config"]["Tx"]; Serial.println(String(doc_1["config"]["Tx"]));}
+    else{Serial.print("TempMax NOT received           Value Actual: "); Serial.println(TempMax);}
+    if (config.containsKey("Tm")){Serial.print("TempMin received "); TempMin = doc_1["config"]["Tm"]; Serial.println(String(doc_1["config"]["Tm"]));}
+    else{Serial.print("TempMin NOT received           Value Actual: "); Serial.println(TempMin);}
+    if (config.containsKey("Hx")){Serial.print("HumMax received "); HumMax = doc_1["config"]["Hx"]; Serial.println(String(doc_1["config"]["Hx"]));}
+    else{Serial.print("HumMax NOT received           Value Actual: "); Serial.println(HumMax);}
+    if (config.containsKey("Hm")){Serial.print("HumMin received "); HumMin = doc_1["config"]["Hm"]; Serial.println(String(doc_1["config"]["Hm"]));}
+    else{Serial.print("HumMin NOT received           Value Actual: "); Serial.println(HumMin);}
+    if (config.containsKey("Cal")){Serial.print("CalibAcel received "); CalibAcel= doc_1["config"]["Cal"]; Serial.println(String(doc_1["config"]["Cal"]));}
+    else{Serial.print("CalibAcel NOT received           Value Actual: "); Serial.println(CalibAcel);}
+    if (config.containsKey("Act")){Serial.print("TopSta received "); TompSta= doc_1["config"]["Act"]; Serial.println(String(doc_1["config"]["Act"]));}
+    else{Serial.print("TompSta NOT received           Value Actual: "); Serial.println(TompSta);}
+    if (config.containsKey("Aut")){Serial.print("Fan received "); String hh= doc_1["config"]["Aut"];
+    if(hh=="true"){fan_aut=1; Serial.println("true ");} else if(hh=="false"){ fan_aut=0;Serial.println("false ");} }
+   else{Serial.print("Fan NOT received           Value Actual: "); Serial.println(fan_aut);} 
+ if (config.containsKey("Senn")){Serial.print("Senn received "); Senn= doc_1["config"]["Senn"]; Serial.println(String(doc_1["config"]["Senn"]));}
+    else{Serial.print("Senn NOT received           Value Actual: "); Serial.println(Senn);}
+  // if (config.containsKey("Aut")){
+   
+   
+   /* int txi=doc_1["config"]["Tx"]  | -5; 
+    int tmi=doc_1["config"]["Tm"]  | -5;
+    int hxi=doc_1["config"]["Hx"]  | -5;
+    int hmi=doc_1["config"]["Hm"]  | -5;
+    int Cai=doc_1["config"]["Hm"]  | -5;
+    int tmsi=doc_1["config"]["Hm"]  | -5;
+    int hhi=doc_1["config"]["Hm"]  | -5;
+    if(txi!=-5){Serial.print("TempMax received "); TempMax = doc_1["config"]["Tx"]; Serial.println(String(doc_1["config"]["Tx"]));}
+    if(tmi!=-5){Serial.print("TempMax received "); TempMin = doc_1["config"]["Tx"]; Serial.println(String(doc_1["config"]["Tx"]));}
+    if(hxi!=-5){Serial.print("HumMax received "); HumMax = doc_1["config"]["Hx"]; Serial.println(String(doc_1["config"]["Hx"]));}
+    if(hmi!=-5){Serial.print("HumMin received "); HumMin = doc_1["config"]["Hm"]; Serial.println(String(doc_1["config"]["Hm"]));}
+    if(Cai!=-5){Serial.print("CalibAcel received "); CalibAcel= doc_1["config"]["Cal"]; Serial.println(String(doc_1["config"]["Cal"]));}
+    if(tmsi!=-5){Serial.print("TopSta received "); TompSta= doc_1["config"]["Act"]; Serial.println(String(doc_1["config"]["Act"]));}
+    if(hhi!=-5){Serial.print("Fan received "); String hh= doc_1["config"]["Aut"];
+    if(hh=="true"){fan_aut=1; Serial.println("Fan Automatic: true "+fan_aut);} else if(hh=="false"){ fan_aut=0;Serial.println("Fan Automatic: false "+fan_aut);}
+    Serial.println(String(doc_1["config"]["Aut"]));}*/
+  /* if (doc_1["config"]["Tx"]!= "null"){Serial.print("TempMax received"); TempMax = doc_1["config"]["Tx"]; Serial.println(String(doc_1["config"]["Tx"]));}
+   if (doc_1["config"]["Tm"]!= "null"){Serial.print("TempMin received"); TempMin = doc_1["config"]["Tim"]; Serial.println(String(doc_1["config"]["Tm"]));}
+   if (doc_1["config"]["Hx"]!= "null"){Serial.print("HumMax received"); HumMax = doc_1["config"]["Hx"]; Serial.println(String(doc_1["config"]["Hx"]));}
+   if (doc_1["config"]["Hm"]!= "null"){Serial.print("HumMin received"); TempMin = doc_1["config"]["Hm"]; Serial.println(String(doc_1["config"]["Hm"]));}
+    
+    /*TempMin = doc_1["config"]["Tm"]; //String Tm =doc_1["config"]["Tm"];
+    HumMax = doc_1["config"]["Hx"];  //String Hx =doc_1["config"]["Hx"];
+    HumMin = doc_1["config"]["Hm"];  //String Hm =doc_1["config"]["Hm"];
+    CalibAcel= doc_1["config"]["Cal"];                      
+    TompSta= doc_1["config"]["Act"];  //String Hm =doc_1["config"]["Hx"];
+    String hh=doc_1["config"]["Aut"]; */
+     
+    act_parath();composeAndSendMetadata_1();
+    
+    Serial.println("Configuration received"); 
+    }  }
+  if (incoming=="") Serial.println("Message delivered");  else Serial.println(); 
+  
+
+
+
+   
+}
+
+
+//---- END CALLBACKS MENSAJES ----
+//++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+
+
+/*///////////////Parpadeo Beacon//////////////////*/
+void ejemBeacon(){
+  if (estado==true)rgbcolor (0,0,1); 
+ else rgbcolor(0,0,0);
+ estado=!estado; }
+/**** FIN Parpadeo Beacon****/
+
+//**************************************
+//******* CALLBACKS COMANDOS  **********
+//************************************** 
+bool ban_bco=false;
+bool ban_acc=false;
+unsigned long tin_bco;
+unsigned long tin_acc;
+int commandCallback(char* command_type, char* payload, unsigned int len) {
+//ACCESS ORDER 
+ C_B_comm=1;
+if (!strcmp(command_type, COMMAND_1)) { 
+   StaticJsonDocument<255> doc_AC;
+   DeserializationError error = deserializeJson(doc_AC, payload, len);
+   if (error) {
+     Serial.print(F("deserializeJson() failed: "));
+     Serial.println(error.c_str());  }
+   else{ JsonVariant json_var = doc_AC.as<JsonVariant>();
+      Serial.print("Used command_");
+      Serial.println(json_var[0]["id"].as<unsigned int>());
+      NUMBER_AC = json_var[0]["payload"]["number"].as<int>();
+      int STATE_AC = json_var[0]["payload"]["state"].as<int>();
+      if (NUMBER_AC==1){acelnot=5;sendStateAcFc(); Serial.print("NUMBER_AC"); Serial.println(NUMBER_AC);
+      digitalWrite(ACCESS_A,HIGH) ;  ban_acc=true; tin_acc=millis()/1000;//delay (6000);
+      }    
+  kaa->sendCommandResultAllIds(command_type, json_var);   }    }
+//FAN ORDER 
+ else if (!strcmp(command_type, COMMAND_2)) {acelnot=6; 
+   StaticJsonDocument<255> doc_FN;
+   DeserializationError error = deserializeJson(doc_FN, payload, len);
+   if (error) {  Serial.print(F("deserializeJson() failed: "));
+    Serial.println(error.c_str());  }
+   else{ JsonVariant json_var = doc_FN.as<JsonVariant>();
+    Serial.print("Used command_");
+    Serial.println(json_var[0]["id"].as<unsigned int>());
+    NUMBER_FN = json_var[0]["payload"]["number"].as<int>();
+    int STATE_FN = json_var[0]["payload"]["state"].as<int>();
+   if(!fan_aut){
+    if (NUMBER_FN == 1){ sendStateAcFc ();  Serial.print("NUMBER_FN"); Serial.println(NUMBER_FN);
+   
+    digitalWrite(FAN_A,HIGH);            } 
+    if(NUMBER_FN == 0){sendStateAcFc ();  Serial.print("NUMBER_FN"); Serial.println(NUMBER_FN);
+    digitalWrite(FAN_A,LOW);  } 
+    //guardar en memoria estado de fan 
+    preferences.begin("LICENSES", false); //Guardar datos en NVS en el apartado de LICENSES
+    preferences.putUInt("f", NUMBER_FN);  preferences.end(); 
+    
+    
+  kaa->sendCommandResultAllIds(command_type, json_var);  }
+  else Serial.println("Command not, fan activation automatic");  }  } 
+//BEACON ORDER       
+ else if (!strcmp(command_type, COMMAND_3)) { acelnot=2; 
+   StaticJsonDocument<255> doc_BC;
+   DeserializationError error = deserializeJson(doc_BC, payload, len);
+  if (error) {
+   Serial.print(F("deserializeJson() failed: "));
+   Serial.println(error.c_str());   }
+  else{  JsonVariant json_var = doc_BC.as<JsonVariant>();
+   Serial.print("Used command_");
+   Serial.println(json_var[0]["id"].as<unsigned int>());
+   NUMBER_BC = json_var[0]["payload"]["number"].as<int>();
+   int STATE_BC = json_var[0]["payload"]["state"].as<int>();
+  if (NUMBER_BC == 1){ sendStateAcFc(); Ban_RGB=4;  Serial.print("NUMBER_BC"); Serial.println(NUMBER_BC);
+   RGBbeacon.attach(.5,ejemBeacon);ban_bco=true; tin_bco=millis()/1000; }        
+    
+     
+ kaa->sendCommandResultAllIds(command_type, json_var); }     }
+ 
+else { Serial.println ("Unknown command\n");
+     StaticJsonDocument<255> doc_FN;
+     DeserializationError error = deserializeJson(doc_FN, payload, len);
+    if (error) { Serial.print(F("deserializeJson() failed: "));
+     Serial.println(error.c_str());  }
+    else{  JsonVariant json_var = doc_FN.as<JsonVariant>();
+  kaa->sendCommandResultAllIds(command_type, json_var);} 
+    } if (acelnot!=2 && acelnot!=5){acelnot=0;}
+  return 0;}
+//-------- END CALLBACKS COMANDOS   -------
+//++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+
+//**************************************
+//********** GET TEMPERATURE  **********
+//**************************************
+const int numReadings = 10;
+const float threshold = 2.5;
+float RT[numReadings];
+int CIndexT = 0;
+float Ttem;
+float offsett=1.8; //mas
+
+float Get_Temp (){   //Realizar lectura de sensor de temperatura con promedio
+if (C_S_msg_T==0){
+  float Temperature =0;
+  Temperature =dht.readTemperature()+offsett; count_prom_T++; 
+  if (isnan(Temperature)) 
+  { Temperature =Med_ant_T;  fail_sen_DHT_T=1;
+    Serial.println(F("Failed to read from DHT sensor!"));  }
+  else  {  fail_sen_DHT_T=0; } 
+  Ttem=filterH(Temperature);
+  if(Ttem==-25) Ttem=Med_ant_T;
+   suma_temp=suma_temp_ant+Temperature; 
+   suma_temp_ant=suma_temp;
+   Temperature_prom=suma_temp/count_prom_T; 
+   Med_ant_T=Temperature;
+   if(count_on>2){ 
+   if (Temperature_prom>t_p_a){
+     if((Temperature_prom-t_p_a)>6){Temperature_prom=t_p_a;}
+  }
+  else if (h_p_a>Temperature_prom){
+     if((h_p_a-Temperature_prom)>6){Temperature_prom=t_p_a;}
+  }  } t_p_a=Temperature_prom;
+   }
+   else {C_S_msg_T=0; suma_temp_ant=0; count_prom_T=0; suma_temp=0;}
+   return Temperature_prom;   }
+
+   
+float filterT(float newReadingT) {
+  static float suNT = 0.0;
+  static float squaresuNT = 0.0;
+  static int readingCTt = 0;
+
+  suNT -= RT[CIndexT];
+  squaresuNT -= pow(RT[CIndexT], 2);
+  RT[CIndexT] = newReadingT;
+  suNT += RT[CIndexT];
+  squaresuNT += pow(RT[CIndexT], 2);
+  CIndexT = (CIndexT + 1) % numReadings;
+
+  if (readingCTt < numReadings) {
+    readingCTt++;
+  }
+
+  if (readingCTt == numReadings) {
+    float averageT = suNT / numReadings;
+    float varianceT = (squaresuNT / numReadings) - pow(averageT, 2);
+    float standardDeviationT = sqrt(varianceT);
+
+    if (abs(newReadingT - averageT) <= threshold * standardDeviationT) {
+      return newReadingT;
+    }
+  }
+
+  return -25.0;  // Valor de retorno para indicar que el dato fue descartado
+}
+
+
+
+   
+//-------- END GET TEMPERATURE --------
+//++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+
+//**************************************
+//********  GET HUMIDITY      **********
+//**************************************
+float RH[numReadings];
+int CIndexH = 0;
+float Hhum;
+float offseth=7.7;//menos
+float Get_Hum (){    //Realizar lectura de sensor de humedad con promedio
+if (C_S_msg_H==0){
+  float Humidity=0;
+  Humidity= dht.readHumidity()-offseth; count_prom_H++;
+    if (isnan(Humidity))   { Humidity = Med_ant_H;  fail_sen_DHT_H=1; 
+    Serial.print(F("Failed to read from DHT sensor! ")); }
+  else   {  fail_sen_DHT_H=0;  }
+  
+  Hhum=filterH(Humidity);
+  if(Hhum==-25) Hhum=Med_ant_H;
+  suma_hum=suma_hum_ant+Hhum;
+  suma_hum_ant=suma_hum;
+  Humidity_prom=suma_hum/count_prom_H; 
+  Med_ant_H=Hhum;
+  if(count_on>2){ 
+  if (Humidity_prom>h_p_a){
+     if((Humidity_prom-h_p_a)>6){Humidity_prom=h_p_a;}
+  }
+  else if (h_p_a>Humidity_prom){
+     if((h_p_a-Humidity_prom)>6){Humidity_prom=h_p_a;}
+  }
+  }
+  h_p_a=Humidity_prom; }
+else { C_S_msg_H=0;suma_hum_ant=0; count_prom_H=0; suma_hum=0;}
+ return Humidity_prom; }
+
+ 
+float filterH(float newReadingH) {
+  static float suNH = 0.0;
+  static float squaresuNH = 0.0;
+  static int readingCHh = 0;
+
+  suNH -= RH[CIndexH];
+  squaresuNH -= pow(RH[CIndexH], 2);
+  RH[CIndexH] = newReadingH;
+  suNH += RH[CIndexH];
+  squaresuNH += pow(RH[CIndexH], 2);
+  CIndexH = (CIndexH + 1) % numReadings;
+
+  if (readingCHh < numReadings) {
+    readingCHh++;
+  }
+
+  if (readingCHh == numReadings) {
+    float averageH = suNH / numReadings;
+    float varianceH = (squaresuNH / numReadings) - pow(averageH, 2);
+    float standardDeviationH = sqrt(varianceH);
+
+    if (abs(newReadingH - averageH) <= threshold * standardDeviationH) {
+      return newReadingH;
+    }
+  }
+
+  return -25.0;  // Valor de retorno para indicar que el dato fue descartado
+}
+//------- END GET HUMIDITY -------------
+//++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+
+//**************************************
+//*********  Setup_sensors  ************
+//**************************************
+void Setup_sensors (){
+ //ADXL SENSOR
+  adxl.powerOn();                                  // Power on the ADXL345
+  adxl.setRangeSetting(2);                         // Give the range settings Accepted values are 2g, 4g, 8g or 16g
+  adxl.setActivityXYZ(1, 1, 1);                    // Set to activate Vanement detection in the axes "adxl.setActivityXYZ(X, Y, Z);" (1 == ON, 0 == OFF)
+  adxl.setActivityThreshold(CalibAcel);            // 62.5mg per increment   // Set activity   // Inactivity thresholds (0-255)
+  adxl.setImportantInterruptMapping(2,2, 1,1, 1);  // Sets "adxl.setEveryInterruptMapping(single tap, double tap, free fall, activity, inactivity);" 
+  adxl.ActivityINT(1);                             // Turn on Interrupts for each mode (1 == ON, 0 == OFF)
+  adxl.InactivityINT(0);
+  adxl.FreeFallINT(0);
+  adxl.doubleTapINT(0);
+  adxl.singleTapINT(0);
+ // TEMP/HUMIDITY SENSOR
+  dht.begin(); 
+   mySerial.begin(9600);
+  while(!mySerial){
+    Serial.println("loop for init seial");
+  }
+  Sensor_1.begin(1, mySerial);
+  Sensor_2.begin(2, mySerial);
+  Sensor_3.begin(3, mySerial);
+  Sensor_4.begin(4, mySerial);
+  
+  }
+//------- END Setup_sensors -------------
+//++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+
+//**************************************
+//*********** SENSORSTA ****************
+//**************************************
+//SUBIR
+int ReadXY(ModbusMaster &sensor,int u, float &temp, float &hum) {
+  mySerial.listen(); // Asegura que SoftwareSerial escuche
+  delay(10); // Pausa para estabilizar
+ int v; 
+  uint8_t result = sensor.readInputRegisters(0x0001, 2);
+    if (result == sensor.ku8MBSuccess) {
+     v=1;
+    temp=sensor.getResponseBuffer(0) / 10.0;
+    hum=sensor.getResponseBuffer(1) / 10.0;
+    //Serial.print("Read Sensor   "); Serial.print(u);
+    //Serial.print("  TEMP: "); Serial.print(temp);
+    //Serial.print("   HUM: ");  Serial.println(hum);
+     mySerial.flush(); // Limpia el buffer
+  } else {
+    Serial.println("Fail to read ");
+   v=0;
+    mySerial.flush(); // Limpia el buffer
+  }
+ delay(10); // Pausa crítica para liberar el bus
+  return v;
+}
+//SUBIR
+int turn=0;
+void Polingth(){
+//Serial.println("funcion entri");
+  if(Senn!=0){ //Serial.println("diferente 0 entri");
+    //if(Senn>=1&&turn==0){turn=1;
+  if(Senn>=1){
+  if (ReadXY(Sensor_1, 1,temp2,hum2)){ 
+  sum_t2=sum_t2+=temp2;ct2++;sum_h2=sum_h2+=hum2;   
+  Serial.print("2.- Temperature: "); Serial.print(temp2);  //Temperatura
+  Serial.print("          Humidity: "); Serial.println(hum2);  //Humedad
+  }   }
+  if(Senn>=2){
+  if(ReadXY(Sensor_2, 2,temp3,hum3)){    
+  sum_t3=sum_t3+=temp3;ct3++;sum_h3=sum_h3+=hum3;
+  Serial.print("3.- Temperature: "); Serial.print(temp3);  //Temperatura
+  Serial.print("          Humidity: "); Serial.println(hum3);  //Humedad
+  }   }
+  if(Senn>=3){
+  if(ReadXY(Sensor_3, 3,temp4,hum4)){ 
+    sum_t4=sum_t4+=temp4;ct4++;sum_h4=sum_h4+=hum4;    
+  Serial.print("4.- Temperature: "); Serial.print(temp4);  //Temperatura
+  Serial.print("          Humidity: "); Serial.println(hum4);  //Humedad
+  }  }
+  if(Senn==4){ 
+  if (ReadXY(Sensor_4, 4,temp5,hum5)){    
+  sum_t5=sum_t5+=temp5;ct5++;sum_h5=sum_h5+=hum5;
+  Serial.print("5.- Temperature: "); Serial.print(temp5);  //Temperatura
+  Serial.print("          Humidity: "); Serial.println(hum5);  //Humedad
+  }  }
+   
+  
+  }
+}
+bool tempOverMax = false;
+bool humOverMax = false;
+bool tempUnderMin = true;  // Asumimos que todas están <= TempMin (si alguna no cumple, cambia a false)
+bool humUnderMin = true;   // Asumimos que todas están <= HumMin
+void checkTHStatus() {
+  // Evaluar según la cantidad de sensores (Senn)
+  switch (Senn) {
+    case 0:  // Solo sensor por defecto (temp, hum)
+      tempOverMax = (temp >= TempMax);//
+      humOverMax = (hum >= HumMax);
+      tempUnderMin = (temp <= TempMin);
+      humUnderMin = (hum <= HumMin);
+      break;
+
+    case 1:  // temp, hum + temp2, hum2
+      tempOverMax = (temp >= TempMax || temp2 >= TempMax);//si alguna temperatura pasa de TempMax
+      humOverMax = (hum >= HumMax || hum2 >= HumMax); //Si alguna humedad pasa de HumMax
+      tempUnderMin = (temp <= TempMin && temp2 <= TempMin);//Si todas las temperaturas son menores o iguales a TempMin
+      humUnderMin = (hum <= HumMin && hum2 <= HumMin);//Stodas las humedades son menores o iguales a HumMin
+      break;
+
+    case 2:  // temp, hum + temp2, temp3, hum2, hum3
+      tempOverMax = (temp >= TempMax || temp2 >= TempMax || temp3 >= TempMax);
+      humOverMax = (hum >= HumMax || hum2 >= HumMax || hum3 >= HumMax);
+      tempUnderMin = (temp <= TempMin && temp2 <= TempMin && temp3 <= TempMin);
+      humUnderMin = (hum <= HumMin && hum2 <= HumMin && hum3 <= HumMin);
+      break;
+
+    case 3:  // temp, hum + temp2, temp3, temp4, hum2, hum3, hum4
+      tempOverMax = (temp >= TempMax || temp2 >= TempMax || temp3 >= TempMax || temp4 >= TempMax);
+      humOverMax = (hum >= HumMax || hum2 >= HumMax || hum3 >= HumMax || hum4 >= HumMax);
+      tempUnderMin = (temp <= TempMin && temp2 <= TempMin && temp3 <= TempMin && temp4 <= TempMin);
+      humUnderMin = (hum <= HumMin && hum2 <= HumMin && hum3 <= HumMin && hum4 <= HumMin);
+      break;
+
+    case 4:  // temp, hum + temp2, temp3, temp4, temp5, hum2, hum3, hum4, hum5
+      tempOverMax = (temp >= TempMax || temp2 >= TempMax || temp3 >= TempMax || temp4 >= TempMax || temp5 >= TempMax);
+      humOverMax = (hum >= HumMax || hum2 >= HumMax || hum3 >= HumMax || hum4 >= HumMax || hum5 >= HumMax);
+      tempUnderMin = (temp <= TempMin && temp2 <= TempMin && temp3 <= TempMin && temp4 <= TempMin && temp5 <= TempMin);
+      humUnderMin = (hum <= HumMin && hum2 <= HumMin && hum3 <= HumMin && hum4 <= HumMin && hum5 <= HumMin);
+      break;
+  }
+
+  // Asignar THsta según las condiciones
+  if (tempOverMax) {//Una o mas  temperarura esta alta
+    THsta = 1; 
+  } else if (humOverMax) {//una o mas humedades esta alta 
+    THsta = 2;
+  } else if (tempUnderMin && humUnderMin) {//todas las humedades y todas las temperaturas estan bajas
+    THsta = 0;
+  }
+  // Si no se cumple nada, THsta conserva su valor anterior.
+}
+//
+
+
+//
+int a_th=0;
+int a_mov=0;
+int a_sm=0;
+int a_do=0;
+int a_wat=0;
+//int a_van=0;
+bool men_rt=false;
+bool ret_s; 
+void Sensorssta (){ //Lectura de sensores 
+ if (Ban_MEN==1){ 
+ Serial.println("SENSORS"); 
+  Movstatus=  digitalRead(SenMov);  //Movimiento 
+  Humo =digitalRead(Sensorsmoke); //Humo
+  Puerta = !digitalRead(SENSORDoor); //Puerta
+  Watr=   digitalRead (SENSORWatr);   //Inundación 
+  temp = Get_Temp();  Serial.print(" 1.- Temperature: "); Serial.print(Get_Temp());  //Temperatura
+  hum = Get_Hum();    Serial.print("          Humidity: "); Serial.println(Get_Hum());  //Humedad
+  //temphum2();
+  
+  
+   
+  Serial.print("Smoke: "); if (Humo==HIGH){ Smokesta=1; HUMOINT=1;Serial.print("Yes");}         else {HUMOINT=0;Smokesta=0;Serial.print("No ");}    ///Smoke///
+  Serial.print("                  Mov  : "); if (Movstatus==HIGH) {Movsta=1;MOVINT=1; Serial.println("Yes");Mov_rgb=1;} else {MOVINT=0;Movsta=0; Mov_rgb=0;  Serial.println("No ");}
+  Serial.print("Water: "); if (Watr==HIGH) {Watrsta=1;  WATRINT=1;Serial.print("Yes");  }       else {WATRINT=0;Watrsta=0;   Serial.print("No ");  }///Watr//
+  Serial.print("                  Out_1: "); if (NUMBER_AC==1) { Serial.println("ON ");   }     else {    Serial.println("OFF");}   ///Out_1///
+  Serial.print("Door : "); if (Puerta==HIGH) {Doorsta=1; DOORINT=1;Serial.print("Open "); }     else{DOORINT=0; Doorsta=0; Serial.print("Close");}     ///Door///
+  Serial.print("                Out_2: ");if (NUMBER_FN==1){  Serial.println("ON "); }          else{    Serial.println("OFF"); } ///Out_2///
+  Serial.print("Vandalismo: "); if (Vansta==2){  Serial.println(" ON "); }  else if(Vansta==1){ Serial.println(" ACTIVIDAD"); }      else{    Serial.println(" OFF"); } ///Ou
+//SUBIR
+checkTHStatus();
+//
+  /*if (temp>TempMax){THsta=1; }
+  else if (hum>HumMax){ THsta=2;}  
+  else {   
+     if (temp<=(TempMin)){THsta=0;}
+else if (hum<=(HumMin)){THsta=0;}
+  }*/
+if(fan_aut==1){ 
+ 
+ if(THsta==1 ) {acelnot=6;  digitalWrite(FAN_A,HIGH); NUMBER_FN=1; } 
+  else if(THsta!=1){acelnot=6;digitalWrite(FAN_A,LOW); NUMBER_FN=0;
+                      }   }
+
+                      
+ int  suma_sensors=Smokesta+ Movsta+Watrsta+Doorsta+THsta;
+ if (suma_sensors!=0){OKsta=1;  } else{OKsta=0; }
+
+    
+ if(Movsta==0 && a_mov==1){ret_s=true; }
+else if(Smokesta==0 && a_sm==1){ret_s=true; }
+else if(Doorsta==0 && a_do==1){ret_s=true; }
+else if(Watrsta==0 && a_wat==1){ret_s=true; }
+else if(THsta!=a_th){ret_s=true;  
+if(fan_aut){
+   preferences.begin("LICENSES", false); //Guardar datos en NVS en el apartado de LICENSES
+    preferences.putUInt("f", NUMBER_FN);  preferences.end(); 
+}
+}
+
+
+ a_mov=Movsta;
+ a_sm=Smokesta;
+ a_do=Doorsta;
+ a_wat=Watrsta;
+ a_th=THsta;
+
+ }
+ 
+ 
+ }
+//------- END SENSORSTA -------------
+//++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+//SUBIR
+void preTransmission()
+{
+  //digitalWrite(MAX485_RE_NEG, 1);
+  //digitalWrite(MAX485_DE, 1);
+  //Serial.println("preTransmission sen Tmp/hum2");
+}
+
+void postTransmission()
+{
+  //digitalWrite(MAX485_RE_NEG, 0);
+  //digitalWrite(MAX485_DE, 0);
+   // Serial.println("postTransmission sen Tmp/hum2");
+}
+
+//**************************************
+//******** Inter Vandalismo ************
+//**************************************
+
+void InterAcel(){
+  byte interrupts = adxl.getInterruptSource(); //Vyte de interrupción 
+ 
+ if(Puerta==LOW )  //Solo si la puerta esta cerrada se genera alerta de vandalismo || NUMBER_AC==0 ||NUMBER_BC==0
+     { if(adxl.triggered(interrupts, ADXL345_ACTIVITY)){ //si se activa la interrupción guardamos el tiempo del evento
+      Serial.print("*** ACTIVITY *** ");  Serial.print("*** ACTIVITY *** ");   Serial.println("*** ACTIVITY ***");
+      Serial.print("*** ACTIVITY *** ");  Serial.print("*** ACTIVITY *** ");   Serial.println("*** ACTIVITY ***");
+      Serial.print("*** ACTIVITY *** ");  Serial.print("*** ACTIVITY *** ");   Serial.println("*** ACTIVITY ***");
+
+   if(acelnot==0){   
+      ActualVan =millis()/1000;                          //Tiempo de evento
+     if (ActualVan<AnteriorVan+30){ Notantvan=1;if (conta_van<1){Notantvan=1; if (conuntactiv==0){conuntactiv++; conta_van ++; // Evaluamos si el evento anterior sucedio hace menos de 30 segundos
+      Ban_RGB=2;  Vansta=2;  // se genera la alerta, y se envia el mansaje
+      sendStateVan (); 
+      RGBVan.attach(.1,ejemploVan); 
+    Serial.println("RGB EN Vandalismo"); Serial.print(Ban_RGB); 
+       Serial.println("VANDALISM VANDALISM VANDALISM VANDALISM VANDALISM VANDALISM");
+       Serial.println("VANDALISM VANDALISM VANDALISM VANDALISM VANDALISM VANDALISM");
+       Serial.println("VANDALISM VANDALISM VANDALISM VANDALISM VANDALISM VANDALISM");
+        delay (9000);   RGBVan.detach();   
+          Vansta=0;  // se genera la alerta, y se envia el mansaje
+      sendStateVan (); 
+             if(Ban_RGB==2){Ban_RGB=0;}  }    
+        
+        else{acelnot=0;  conuntactiv=0;}  }
+        else{conta_van=0; }
+        
+         } 
+    else{Vansta=1; if(Ban_RGB==2){Ban_RGB=0;} }  AnteriorVan= ActualVan;
+    Notantvan=0;
+    
+    }
+    else{
+    if(acelnot!=2){acelnot=0;} if(acelnot==5){acelnot++;}conuntactiv=0; }  
+
+    
+
+    //Se cambia el evento actual, como anterior 
+  Vansta=0;  }   
+  
+  
+  
+  
+  
+  }
+  if(Ban_RGB==2){Ban_RGB=0;}  
+  }
+
+  
+//------- END Inter Vandalismo -------------
+//++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++  
+
+//**************************************
+//*** Recuperar parametros generales ***
+//**************************************  
+void Gen_Param (){
+act_parath();
+if(b_LCD){
+Serial.println("General parameters"); LCD.clear(); LCD.setCursor(0,0);       LCD.print("    PARAMETERS   "); 
+ LCD.setCursor(0,1);       LCD.print("Temperature:"); 
+{Serial.print("Temperature Alert on: "); Serial.println(TempMax); //Tempertura maxima permitida
+LCD.setCursor(0,2);       LCD.print("Alert on:"); LCD.setCursor(10,2);       LCD.print(TempMax); 
+LCD.setCursor(14,2); LCD.write ((byte)7); LCD.setCursor (15,2); LCD.print ("C");} 
+{Serial.print("Temperature Alert off: "); Serial.println(TempMin); //Tempertura maxima permitida
+LCD.setCursor(0,3);       LCD.print("Alert off:"); LCD.setCursor(11,3);       LCD.print(TempMin); 
+LCD.setCursor(15,3); LCD.write ((byte)7); LCD.setCursor (16,3); LCD.print ("C");}
+
+delay (10000); LCD.clear(); LCD.setCursor(0,0);       LCD.print   ("     PARAMETERS  ");
+LCD.setCursor(0,1);       LCD.print("Humidity:"); 
+{Serial.print("Humidity Alert on : ");Serial.println(HumMax);           //Humedad maxima permitida
+LCD.setCursor(0,2);       LCD.print("Alert on:"); LCD.setCursor(10,2);       LCD.print(HumMax);LCD.setCursor(14,2);       LCD.print("%");} 
+{Serial.print("Humidity Alert off : ");Serial.println(HumMax);           //Humedad maxima permitida
+LCD.setCursor(0,3);       LCD.print("Alert off:"); LCD.setCursor(11,3);       LCD.print(HumMax);LCD.setCursor(15,3);       LCD.print("%");} 
+
+ delay (10000); LCD.clear(); LCD.setCursor(0,0);       LCD.print   ("     PARAMETERS  ");
+{Serial.print("Poll time: "); Serial.println(TompSta);           //Tiempo de Poleo
+LCD.setCursor(0,1);       LCD.print("PollTime:"); LCD.setCursor(10,1);       LCD.print(TompSta); LCD.setCursor(15,1);       LCD.print("s");}
+{  Serial.print("Motion sensitivity: "); Serial.println(CalibAcel);  //Sensibilida del acelerometro
+LCD.setCursor(0,2);       LCD.print("Sensitivity:"); LCD.setCursor(13,2);       LCD.print(CalibAcel);}
+      delay (10000); LCD.clear(); LCD.setCursor(0,0);       LCD.print   ("     PARAMETERS  ");
+if (LatitudeBuf =="0")  { Serial.print("Default latitude: ");Serial.println(Latitude);       //Latitud
+LCD.setCursor(0,1);       LCD.print("D-Latitude:"); LCD.setCursor(0,2);       LCD.print(Latitude);}
+else {Latitude=LatitudeBuf; Serial.print("Latitude recovered: ");Serial.println(Latitude);
+LCD.setCursor(0,1);       LCD.print("R-Latitude:"); LCD.setCursor(0,2);       LCD.print(Latitude);} //else
+         delay (10000); LCD.clear(); LCD.setCursor(0,0);       LCD.print ("    PARAMETERS  ");
+if (LongitudeBuf =="0") {Serial.print("Default Longitude: ");Serial.println(Longitude); //Longitude
+LCD.setCursor(0,1);       LCD.print("D-Longitude:"); LCD.setCursor(0,2);       LCD.print(Longitude);}
+else { Longitude=LongitudeBuf; Serial.print("Longitude recovered: "); Serial.println(Longitude);
+LCD.setCursor(0,1);       LCD.print("R-Longitude:"); LCD.setCursor(0,2);       LCD.print(Longitude);}   
+      delay (10000); LCD.clear(); LCD.setCursor(0,0);       LCD.print   ("    PARAMETERS  ");
+if(LocationBuf=="0"){ Serial.print("Default Location: "); Serial.println(Location);  //Locacion
+LCD.setCursor(0,1);       LCD.print("D-Location:"); LCD.setCursor(0,2);       LCD.print(Location);} 
+else {Location=LocationBuf; Serial.print("Location: ");Serial.println(Location);
+LCD.setCursor(0,1);       LCD.print("R-Location:"); LCD.setCursor(0,2);       LCD.print(Location);}
+delay(10000); LCD.clear(); LCD.clear(); LCD.setCursor(0,0);       LCD.print   ("    PARAMETERS  ");
+if (ClientBuf =="0"){ Serial.print("Default Client: "); Serial.println(ClientA);  //Locacion
+LCD.setCursor(0,1);       LCD.print("D-Client:"); LCD.setCursor(0,2);       LCD.print(ClientA);} 
+else {ClientA=ClientBuf; Serial.print("Client: ");Serial.println(ClientA);
+LCD.setCursor(0,1);       LCD.print("R-Client:"); LCD.setCursor(0,2);       LCD.print(ClientA);} delay(5000);
+}
+ 
+else {
+Serial.println("General parameters"); LCD.clear();  LCD.setCursor(0,0);       LCD.print("   PARAMETERS   ");  delay(3000); LCD.clear();
+{Serial.print("Temperature Alert on: "); Serial.println(TempMax); //Tempertura maxima permitida
+LCD.setCursor(0,0);       LCD.print("Temp On:"); LCD.setCursor(10,0);       LCD.print(TempMax); 
+LCD.setCursor(14,0); LCD.write ((byte)7); LCD.setCursor (15,0); LCD.print ("C");}
+{Serial.print("Temperature Alert off: "); Serial.println(TempMin); //Tempertura maxima permitida
+LCD.setCursor(0,1);       LCD.print("Temp Off:"); LCD.setCursor(10,1);       LCD.print(TempMax); 
+LCD.setCursor(14,1); LCD.write ((byte)7); LCD.setCursor (15,1); LCD.print ("C");}
+ delay (7000); LCD.clear();
+{Serial.print("Humidity on: ");Serial.println(HumMax);           //Humedad maxima permitida
+LCD.setCursor(0,0);       LCD.print("Hum on:"); LCD.setCursor(10,0);       LCD.print(HumMax);  LCD.setCursor(14,0);       LCD.print("%");} 
+{Serial.print("Humidity off: ");Serial.println(HumMin);           //Humedad maxima permitida
+LCD.setCursor(0,1);       LCD.print("Hum off:"); LCD.setCursor(10,1);       LCD.print(HumMin);  LCD.setCursor(14,1);       LCD.print("%");} 
+delay (7000); LCD.clear();
+{ Serial.print("Poll time: "); Serial.println(TompSta);           //Tiempo de Poleo
+LCD.setCursor(0,0);       LCD.print("PollTime:"); LCD.setCursor(10,0);       LCD.print(TompSta); LCD.setCursor(15,0);       LCD.print("s");} 
+{  Serial.print("Motion sensitivity: "); Serial.println(CalibAcel);  //Sensibilida del acelerometro
+LCD.setCursor(0,1);       LCD.print("Sensitivity:"); LCD.setCursor(12,1);       LCD.print(CalibAcel);}
+                                delay (10000); LCD.clear(); 
+if (LatitudeBuf =="0")  { Serial.print("Default latitude: ");Serial.println(Latitude);       //Latitud
+LCD.setCursor(0,0);       LCD.print("D-Latitude:"); LCD.setCursor(0,1);       LCD.print(Latitude);}
+else {Latitude=LatitudeBuf; Serial.print("Latitude recovered: ");Serial.println(Latitude);
+LCD.setCursor(0,0);       LCD.print("R-Latitude:"); LCD.setCursor(0,1);       LCD.print(Latitude);} //else
+                               delay (10000); LCD.clear(); LCD.setCursor(0,0);       
+if (LongitudeBuf =="0") {Serial.print("Default Longitude: ");Serial.println(Longitude); //Longitud
+LCD.setCursor(0,0);       LCD.print("D-Longitude:"); LCD.setCursor(0,1);       LCD.print(Longitude);}
+else { Longitude=LongitudeBuf; Serial.print("Longitude recovered: "); Serial.println(Longitude);
+LCD.setCursor(0,0);       LCD.print("R-Longitude:"); LCD.setCursor(0,1);       LCD.print(Longitude);}   
+                              delay (10000); LCD.clear();
+if (LocationBuf =="0"){  Serial.print("Default Location: "); Serial.println(Location);  //Locacion
+LCD.setCursor(0,0);       LCD.print("D-Location:"); LCD.setCursor(0,1);       LCD.print(Location);} 
+else {Location=LocationBuf; Serial.print("Location: ");Serial.println(Location);
+LCD.setCursor(0,0);       LCD.print("R-Location:"); LCD.setCursor(0,1);       LCD.print(Location);}
+delay(10000);  LCD.clear();
+if (ClientBuf =="0"){  Serial.print("Default Client: "); Serial.println(ClientA);  //Locacion
+LCD.setCursor(0,0);       LCD.print("D-Client:"); LCD.setCursor(0,1);       LCD.print(ClientA);} 
+else {ClientA=ClientBuf; Serial.print("Client: ");Serial.println(ClientA);
+LCD.setCursor(0,0);       LCD.print("R-Client:"); LCD.setCursor(0,1);       LCD.print(ClientA);}
+delay(5000); }
+if (KAA_APPVERSION_FBuf =="0"){  Serial.print("Default APP Version: "); Serial.println(KAA_APPVERSION_F);  } 
+else {KAA_APPVERSION_F=KAA_APPVERSION_FBuf; Serial.print("APP Version: ");Serial.println(KAA_APPVERSION_F);} 
+if (KAA_TOKEN_FBuf =="0"){ Serial.print("Default Token: "); Serial.println(KAA_TOKEN_F);} 
+else {KAA_TOKEN_F=KAA_TOKEN_FBuf; Serial.print("Token: ");Serial.println(KAA_TOKEN_F);}
+
+}
+void Gen_Param_2(){
+{Serial.print("Temperature Alert on: "); Serial.println(TempMax);} //Tempertura maxima permitida}
+{Serial.print("Temperature Alert off: "); Serial.println(TempMin);} //Tempertura maxima permitida}
+{Serial.print("Humidity Alert on: ");Serial.println(HumMax); } 
+{Serial.print("Humidity Alert off: ");Serial.println(HumMin); } 
+{Serial.print("Default poll time: "); Serial.println(TompSta); }
+{Serial.print("Motion sensitivity: "); Serial.println(CalibAcel);  }
+if (LatitudeBuf =="0")  { Serial.print("Default latitude: ");Serial.println(Latitude);       }
+else {Latitude=LatitudeBuf; Serial.print("Latitude recovered: ");Serial.println(Latitude);} //else
+if (LongitudeBuf =="0") {Serial.print("Default Longitude: ");Serial.println(Longitude); }
+else { Longitude=LongitudeBuf; Serial.print("Longitude recovered: "); Serial.println(Longitude);}  
+if (LocationBuf =="0"){  Serial.print("Default Location: "); Serial.println(Location);}
+else {Location=LocationBuf; Serial.print("Location: ");Serial.println(Location);}
+if (ClientBuf =="0"){  Serial.print("Default Client: "); Serial.println(ClientA); }
+else {ClientA=ClientBuf; Serial.print("Client: ");Serial.println(ClientA);} 
+if (KAA_APPVERSION_FBuf =="0"){  Serial.print("Default APP Version: "); Serial.println(KAA_APPVERSION_F); }
+else {KAA_APPVERSION_F=KAA_APPVERSION_FBuf; Serial.print("APP Version: ");Serial.println(KAA_APPVERSION_F); } 
+if (KAA_TOKEN_FBuf =="0"){  Serial.print("Default Token: "); Serial.println(KAA_TOKEN_F); } 
+else {KAA_TOKEN_F=KAA_TOKEN_FBuf; Serial.print("Token: ");Serial.println(KAA_TOKEN_F);}
+}
+
+  
+//------- END Recuperar parametros generales -------------
+//++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+
+//**************************************
+//*************** SETUP ****************
+//**************************************  
+void setup() {
+ Serial.begin(115200); 
+/**** Initialize Pin Mode ****/
+pinMode(Sensorsmoke,INPUT_PULLUP);  //Humo
+pinMode(SENSORDoor,INPUT_PULLUP);   //Puerta
+pinMode(SENSORWatr,INPUT_PULLUP);   //Inundación
+pinMode(Reset,INPUT_PULLUP);        //Reset
+pinMode(SenMov,INPUT_PULLUP);       //Movimiento
+pinMode(ACCESS_A, OUTPUT);          //Acceso
+pinMode(FAN_A, OUTPUT);             //Ventilador
+pinMode(Rojo, OUTPUT);              //RGB ROJO
+pinMode(Verde, OUTPUT);             //RBG VERDE
+pinMode(Azul, OUTPUT);              //RGB AZUL
+//pinMode(pinSD, OUTPUT);             //RBG VERDE
+//pinMode(pinEthe, OUTPUT);              //RGB AZUL
+rgbcolor (0,0,0);// 
+/**** FIN Initialize Pin Mode *****/ 
+//*********************************************************************************
+
+/**** Initialize Interruption ****/
+attachInterrupt(SENSORDoor,isr,FALLING);  //Interupción por Puerta
+attachInterrupt(Sensorsmoke,isr,RISING); //Interrupción por Humo
+attachInterrupt(SenMov,isr,RISING);      //Interupción por Movimiento
+attachInterrupt(SENSORWatr,isr,RISING);      //Interupción por Movimiento
+/**** FIN Initialize Interruption *****/ 
+//*********************************************************************************
+rgbcolor (0,0,1);    //azul
+
+
+
+/**** Initialize T_millis ****/
+T_1_S_Msg        = millis()/1000;    //Tiempo para enviar mensajes
+T_1_S_MTH        = millis()/1000;    //Tiempo para enviar mensajes
+T_1_S_2TH        = millis()/1000;    //Tiempo para enviar mensajes
+T_1_Sensorssta   = millis()/1000;    //Realizar lectura de sensores
+T_1_Display_1    = millis()/1000;    //Display pantalla 1
+T_1_Display_2    = millis()/1000;    //Display pantalla 2
+T_1_Display_3    = millis()/1000;    //Display pantalla 3
+T_1_Display_4    = millis()/1000;    //Display pantalla 4
+T_1_Display_5    = millis()/1000;    //Display pantalla 5tin_bco
+tin_bco =millis()/1000;
+tin_acc=millis()/1000;
+/**** FIN Initialize T_millis *****/ 
+//*********************************************************************************
+/**** Initialize Caracters ****/
+
+/**** FIN Initialize Caracters ****/ 
+
+ 
+/* Initialize welcome screen */ 
+LCD.init(); // INICIAR LCD
+LCD.backlight(); //ENCENDER LUZ DE FONDO LCD 
+LCD.createChar (0, CUBI);
+LCD.createChar (1, WIFI1);
+LCD.createChar (2, WIFI2);
+LCD.createChar (3, WIFI3);
+LCD.createChar (4, WIFI4);
+LCD.createChar (5, MQTT);
+LCD.createChar (6, Ether);
+LCD.createChar (7,gdo);
+
+
+if(digitalRead(Reset)==HIGH){setup_ban=1;rgbcolor (1,1,0);// amarillo
+
+
+
+if(b_LCD){
+LCD.setCursor(0,1);       LCD.print("   ZENTINEL 32U    ");   Serial.println("   ZENTINEL 32U    ");  delay(2000);    
+LCD.clear();                       
+LCD.setCursor(0,2);       LCD.print("        AIT        ");  Serial.println("        AIT        ");    delay(2000);
+LCD.clear(); // LIMPIAR PANTALLA
+}
+else{
+LCD.setCursor(0,0);       LCD.print("  ZENTINEL 32U  ");   Serial.println("   ZENTINEL 32U   ");  delay(2000);    
+LCD.clear();                       
+LCD.setCursor(0,1);       LCD.print("     AVINT      ");  Serial.println("        AVINT        ");    delay(2000);
+LCD.clear(); // LIMPIAR PANTALLA
+}
+
+/**** FIN Initialize welcome screen *****/ 
+//********************************************************************************* 
+
+ /**** Initialize Serial Port *****/ 
+if(b_LCD){
+LCD.setCursor(0,1);       LCD.print(F("Serial... "));     Serial.println("Serial... ");    delay(2000);
+
+LCD.setCursor(0,2);       LCD.print(F("Connected !"));   Serial.println("Connected  !");      delay(2000);
+LCD.clear(); // LIMPIAR PANTALLA   
+LCD.setCursor(0,1);       LCD.print("      WELCOME      ");     Serial.println("Welcome");      delay (2000);
+LCD.clear(); // LIMPIAR PANTALLA
+}
+else{
+LCD.setCursor(0,0);       LCD.print(F("Serial... "));     Serial.println("Serial... ");    delay(1000);
+
+LCD.setCursor(0,1);       LCD.print(F("Connected !"));   Serial.println("Connected  !");      delay(1000);
+LCD.clear(); // LIMPIAR PANTALLA   
+LCD.setCursor(0,0);       LCD.print("    WELCOME     ");     Serial.println("Welcome");      delay (1000);
+LCD.clear(); // LIMPIAR PANTALLA
+}
+ /**** FIN Initialize Serial Port *****/ 
+ //*********************************************************************************
+return_W_Config_Callback ();
+ digitalWrite(pinEthe,HIGH);
+ digitalWrite(pinSD,LOW);setup_sd(); digitalWrite(pinSD,HIGH);
+/**** Initialize WiFi ****/
+if(b_LCD){
+LCD.clear();
+LCD.setCursor(0,1);        LCD.print("       TO ADD       "); Serial.println("     TO ADD     ");
+LCD.setCursor(0,2);        LCD.print("    CREDENTIALS     "); Serial.println("    CREDENTIALS    "); delay(7000);
+//LCD.setCursor(0,2);        LCD.print("    ");
+}
+else{
+LCD.clear();
+LCD.setCursor(0,0);        LCD.print("    TO ADD      ");  Serial.println("     TO ADD     ");
+LCD.setCursor(0,1);        LCD.print("  CREDENTIALS   ");  Serial.println("    CREDENTIALS    "); delay(7000);
+//rgbcolor (1,0,1);     
+}
+setup_wifi(); delay(3000);   
+LCD.clear();
+/**** FIN Initialize WiFi ****/
+//*********************************************************************************
+
+rgbcolor (0,1,1);    // Acua
+Gen_Param (); LCD.clear();
+/**** FIN Initialize parameter declaration *****/ 
+//*********************************************************************************
+ 
+/**** Initialize Temp/Humidity/Adxl345 sensors ****/
+
+/**** FIN Initialize Temp/Humidity/Adxl345 sensors*****/ 
+//*********************************************************************************
+
+/**** Initialize IoT Cloud ****/
+rgbcolor (0,1,0);// Verde
+if(b_LCD){
+  LCD.setCursor(0,1);        LCD.print("IoT Cloud... ");
+}
+else{LCD.setCursor(0,0);        LCD.print("IoT Cloud... ");}
+Serial.println("IoT Cloud... ");
+kaa= new Kaa((PubSubClient*)(client), (char*)(KAA_TOKEN_F), (char*)(KAA_APPVERSION_F));;
+client->setServer(KAA_SERVER, KAA_PORT);     
+client->setCallback(callback);
+reconnect_set(); 
+kaa->setCommandCallback(&commandCallback);
+ //kaaconn();
+ 
+
+delay(5000);
+if(client->connected())
+{if(b_LCD){ LCD.setCursor(0,2);       LCD.print(F("Connected !"));
+}
+  else{LCD.setCursor(0,1);       LCD.print(F("Connected !"));  
+}
+
+delay(3000);}
+else {LCD.setCursor(0,1);  LCD.print(F("Not available"));} 
+/**** FIN Initialize IoT Cloud ****/ 
+//*********************************************************************************
+
+/**** Initialize MEASUREMENT ****/
+rgbcolor (1,0,0);    // Rojo
+if(b_LCD){
+LCD.clear(); // LIMPIAR PANTALLA  
+LCD.setCursor(0,1);       LCD.print("      STARTING     "); 
+LCD.setCursor(0,2);       LCD.print("    MEASUREMENT    ");
+}
+else{
+LCD.clear(); // LIMPIAR PANTALLA  
+LCD.setCursor(0,0);       LCD.print("    STARTING    "); 
+LCD.setCursor(0,1);       LCD.print("   MEASUREMENT  "); }
+rgbcolor (0,0,0);  delay (1000); 
+rgbcolor (1,0,0); delay (1000);  rgbcolor (0,0,0); delay (1000); rgbcolor (1,0,0);  delay (1000); 
+/**** FIN Initialize MEASUREMENT ****/ 
+//*********************************************************************************
+Setup_sensors ();}
+
+
+
+
+
+
+else {    rgbcolor (0,0,1);//Rojo
+if(b_LCD){show_1();}else{displayshow_1();}  
+setup_ban=2;
+Serial.println("Welcome");      
+Serial.println("    ARGOS C1A     ");                       Serial.println("        AIT        ");    
+ return_W_Config_Callback ();  
+//*********************************************************************************
+/**** Initialize Serial Port *****/  
+Serial.println("Serial... ");    
+Serial.println("Connected  !");      
+ /**** FIN Initialize Serial Port *****/ 
+ //*********************************************************************************
+ digitalWrite(pinEthe,HIGH);
+ digitalWrite(pinSD,LOW);setup_sd(); digitalWrite(pinSD,HIGH);
+setup_wifi(); 
+/**** FIN Initialize WiFi ****/
+//*********************************************************************************
+/**** Initialize parameter declaration ****/
+Gen_Param_2 ();  
+/**** FIN Initialize parameter declaration *****/ 
+//*********************************************************************************
+
+
+/**** Initialize IoT Cloud ****/
+
+Serial.println("IoT Cloud... ");
+kaa= new Kaa((PubSubClient*)(client), (char*)(KAA_TOKEN_F), (char*)(KAA_APPVERSION_F));;
+client->setServer(KAA_SERVER, KAA_PORT);     
+client->setCallback(callback);
+reconnect_set(); 
+kaa->setCommandCallback(&commandCallback);
+/**** FIN Initialize IoT Cloud ****/ 
+//*********************************************************************************
+
+/**** Initialize MEASUREMENT ****/
+
+ 
+/**** FIN Initialize MEASUREMENT ****/ 
+//*********************************************************************************
+Setup_sensors (); 
+
+ 
+}
+
+
+
+/**** Initialize Task nucleo 0 ****/
+xTaskCreatePinnedToCore(  //CREAR UNA TAREA 
+    loop2_In,              //FUNCION QUE CONTIENE EN NUCLEO INFINITO
+    "TASK_2",              //nombre a ala fncion
+    100000,                // tamañano de la pila
+    NULL,                  //parametro que queramos pasar a este nucleo
+    1,                     //Prioridad de la tare
+    &Tarea1_In,            //nombre d ela tare
+    0);                    //En que nucleo se va a ejecutar
+/**** FIN Initialize Task nucleo 0 ****/ 
+//*********************************************************************************
+
+ if (!rtc.begin())
+  {
+    Serial.println("RTC module not found");
+    
+  } else {    Serial.println(F("RTC OK"));  }
+  RTCInit(); 
+  
+ if (NUMBER_FN == 1){   Serial.print("NUMBER_FN"); Serial.println(NUMBER_FN);
+    digitalWrite(FAN_A,HIGH) ; }
+
+ }
+//------- END SETUP -------------
+//++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+
+
+//*****************************
+//*********** LOOP ************
+//*****************************
+bool b_sdd=false;
+unsigned long tmete=30;
+void loop() { 
+ if ( count_on<2){count_on++;} if ( count_on==1){ if (!client->connected()){ reconnect(); }
+      if (client->connected()) { send_ON (); Sensorssta (); sendOutputsState();sendStateTH();  }  }        
+        
+        if (ret_s ){ if (!client->connected()){ reconnect(); }
+      if (client->connected()) {   sendOutputsState();sendStateTH(); ret_s=false; } }
+        
+ delet_reset(); 
+unsigned long T_C_S_Msg              = millis ()/1000;       //Serial.println("NULCEO0"); 
+unsigned long T_C_Sensorssta         = millis ()/1000;       // Tiempo actualizar sensores loop
+unsigned long T_C_Display_1          = millis ()/1000;       // Tiempo Codigotgb
+
+
+if(ban_bco){ if(T_C_S_Msg>(tin_bco+30)){ ban_bco=false; RGBbeacon.detach();
+NUMBER_BC = 0; 
+sendStateAcFc(); if (Ban_RGB==4){Ban_RGB=0;} if (acelnot==2){acelnot=0;} }         }
+if(ban_acc){if(T_C_S_Msg>(tin_acc+6)){acelnot=5; ban_acc=false; digitalWrite(ACCESS_A,LOW); NUMBER_AC=0;  
+sendStateAcFc(); Serial.print("NUMBER_AC"); Serial.println(NUMBER_AC);   }         }
+
+
+if(b_LCD){
+if (dis_lcd==0){  if(T_C_Display_1 > (T_1_Display_1+8)){  //Si ha pasado 8 segundo ejecuta el IF
+      dis_lcd=1; statusconections ();   show_1 ();   T_1_Display_2 = millis()/1000;    } }
+if (dis_lcd==1){   if(T_C_Display_1> (T_1_Display_2+8)){   //Si ha pasado   8 segundos ejecuta el IF
+    dis_lcd=0; statusconections (); show_2 ();   T_1_Display_1 = millis()/1000;    }}
+    }
+ else {   
+if (dis_lcd==0){  if(T_C_Display_1 > (T_1_Display_1+6)){  //Si ha pasado 8 segundo ejecuta el IF
+      dis_lcd=1; statusconections ();   displayshow_1 ();   T_1_Display_2 = millis()/1000;    } }
+      
+if (dis_lcd==1){   if(T_C_Display_1> (T_1_Display_2+6)){   //Si ha pasado   8 segundos ejecuta el IF
+    dis_lcd=2; statusconections (); displayshow_2 ();   T_1_Display_3 = millis()/1000;    }}
+    
+if (dis_lcd==2){   if(T_C_Display_1> (T_1_Display_3+6)){   //Si ha pasado   8 segundos ejecuta el IF
+    dis_lcd=3; statusconections (); displayshow_3 ();   T_1_Display_4 = millis()/1000;    }}
+
+if (dis_lcd==3){   if(T_C_Display_1> (T_1_Display_4+6)){   //Si ha pasado   8 segundos ejecuta el IF
+      dis_lcd=4; statusconections (); displayshow_4 ();   T_1_Display_5 = millis()/1000;    }}
+
+if (dis_lcd==4){   if(T_C_Display_1> (T_1_Display_5+6)){   //Si ha pasado   8 segundos ejecuta el IF
+    dis_lcd=0; statusconections (); displayshow_5 ();   T_1_Display_1 = millis()/1000;    }}
+ }
+
+
+if(T_C_Sensorssta  > (T_1_Sensorssta +1)){                 //Si ha pasado 1 segundo ejecuta el IF
+     InterAcel();  Sensorssta ();  T_1_Sensorssta  = millis()/1000;   }
+
+      
+if(T_C_S_Msg > (T_1_S_Msg+TompSta)){  if (!client->connected()){ reconnect();}   if (client->connected()) {
+// sd_envoiye();
+ sendOutputsState();sendStateTH(); }  else{b_sdd=true; } T_1_S_Msg = millis()/1000;}  //}
+//SUBIR
+if(T_C_S_Msg > (T_1_S_MTH+tmete)){  if (!client->connected()){
+  statusconections();
+  Ethernet_Reconnect(); reconnect();}   if (client->connected()) {tmete=30;
+ 
+  }   T_1_S_MTH = millis()/1000;} 
+  
+if(T_C_S_Msg > (T_1_S_2TH+5)){  
+    Polingth(); 
+    T_1_S_2TH = millis()/1000;} 
+
+//
+
+
+
+
+if (b_sdd==true){b_sdd=false;
+  if (networkBuf==1){digitalWrite(pinSD,LOW);save_SD (); }
+  else if (networkBuf==0){
+    digitalWrite(pinEthe,HIGH); digitalWrite(pinSD,LOW); 
+    save_SD (); 
+  digitalWrite(pinSD,HIGH); digitalWrite(pinEthe,LOW); 
+  
+    }
+}
+
+/*if (b_sd==true){
+  if (networkBuf==1){
+  if(client->connected()){ readFile(SD,"/DATAa.json"); b_sd=false;}}
+  else if(networkBuf==0){ 
+    if(client->connected()){digitalWrite(pinEthe,HIGH); digitalWrite(pinSD,LOW);
+     
+    readFile(SD,"/DATAa.json");
+    digitalWrite(pinSD,HIGH); digitalWrite(pinEthe,LOW); 
+    b_sd=false;}
+    
+  }
+  }*/ 
+
+
+ 
+client->loop(); delay(1000);
+
+ setup_ban=0;        
+}
+ 
+
+//------- END LOOP -------------
+//++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+
+//*****************************
+//********* LOOP 2(0) *********
+//*****************************
+void loop2_In (void*parameter){  for(;;){   FUNTIOM();
+  reconect_WF ();
+    if(Ban_RGB==0) {  Codigorgb (); }
+       
+    delay(10);}
+
+    
+  }
+//------- END LOOP 2(0)-------------
+//++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+ 
